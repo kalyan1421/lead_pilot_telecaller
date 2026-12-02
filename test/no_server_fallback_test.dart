@@ -5,13 +5,11 @@ import 'package:lead_pilot_telecaller/src/services/session_store.dart';
 import 'package:lead_pilot_telecaller/src/state/providers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Regression cover for the "no server" screen work: LeadsController._load()
-// used to fall back to mock leads on ANY fetch failure, with no way for
-// HomeScreen to tell "the server is genuinely unreachable" apart from "that
-// one fetch happened to fail". It now checks serverReachableProvider and
-// skips the mock fallback specifically when the server is known to be
-// unreachable, leaving the list empty so HomeScreen can show a dedicated
-// "can't reach the server" screen instead of a fake-looking inbox.
+// Regression cover for LeadsController._load() failure handling. It used to
+// fall back to mock leads, which look like a real inbox. Now a failed fetch
+// never shows mock data: an unreachable server leaves the list empty for
+// HomeScreen's "can't reach the server" screen, and a one-off failure while
+// reachable leaves the list empty and raises the retry banner.
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -44,7 +42,7 @@ void main() {
   );
 
   test(
-    'a one-off fetch failure while the server is reachable still falls back to mock leads',
+    'a one-off fetch failure while the server is reachable shows a retry banner, never mock leads',
     () async {
       final container = ProviderContainer(
         overrides: [
@@ -60,12 +58,16 @@ void main() {
 
       expect(
         container.read(leadsProvider),
-        isNotEmpty,
+        isEmpty,
         reason:
-            'guard against over-triggering: a transient/non-connectivity '
-            'failure must keep the existing mock-fallback behavior',
+            'mock leads look like a real inbox; a telecaller could call a '
+            'sample number. Show nothing and let the banner offer a retry.',
       );
       expect(container.read(leadsUsingFallbackProvider), isTrue);
+      expect(
+        leadsFallbackMessage(container.read(leadsProvider)),
+        "Couldn't load your leads",
+      );
     },
   );
 }

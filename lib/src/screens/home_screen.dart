@@ -121,6 +121,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   _buildHeader(context),
                   if (usingFallback)
                     LpFallbackBanner(
+                      message: leadsFallbackMessage(leads),
                       onRetry: () => ref.read(leadsProvider.notifier).refresh(),
                     ),
                   Expanded(

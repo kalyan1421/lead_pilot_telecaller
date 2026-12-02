@@ -124,6 +124,7 @@ class _CallsScreenState extends ConsumerState<CallsScreen> {
 
             if (ref.watch(leadsUsingFallbackProvider))
               LpFallbackBanner(
+                message: leadsFallbackMessage(ref.watch(leadsProvider)),
                 onRetry: () => ref.read(leadsProvider.notifier).refresh(),
               ),
 

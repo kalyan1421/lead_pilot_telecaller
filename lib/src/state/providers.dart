@@ -220,13 +220,17 @@ final leadsProvider = NotifierProvider<LeadsController, List<Lead>>(
   LeadsController.new,
 );
 
-/// True when [leadsProvider] is showing mock/cached data because the last
-/// backend fetch failed — screens watch this to show [LpFallbackBanner]
-/// instead of silently letting mock leads look like a live inbox.
+/// True when the last inbox fetch failed. [leadsProvider] then holds the
+/// last real leads it had (possibly none) — never mock data — and screens
+/// show [LpFallbackBanner] with a retry. Use [leadsFallbackMessage] for the
+/// banner text so an empty inbox isn't described as "cached data".
 final leadsUsingFallbackProvider =
     NotifierProvider<LeadsUsingFallbackController, bool>(
       LeadsUsingFallbackController.new,
     );
+
+String leadsFallbackMessage(List<Lead> leads) =>
+    leads.isEmpty ? "Couldn't load your leads" : 'Showing cached data';
 
 class LeadsUsingFallbackController extends Notifier<bool> {
   @override
@@ -290,21 +294,17 @@ class LeadsController extends Notifier<List<Lead>> {
       state = [for (final l in fetched) _withOverride(l)];
       ref.read(leadsUsingFallbackProvider.notifier).set(false);
     } catch (_) {
-      // Backend unreachable. Only fall back to mock data if nothing real has
-      // ever loaded — a transient failure on a later refresh (expired token,
-      // one-off 5xx) must NOT clobber a working inbox with fake leads; that
-      // was the "stuck showing stale/cached data" bug.
-      if (state.isEmpty) {
-        // A genuine connectivity failure (not just this one fetch) means
-        // there's nothing honest to show at all — HomeScreen renders a full
-        // "can't reach the server" screen for that case (see
-        // serverReachableProvider) instead of quietly swapping in sample
-        // leads that look like a real inbox.
-        if (ref.read(serverReachableProvider)) {
-          state = [for (final l in mockLeads) _withOverride(l)];
-          ref.read(leadsUsingFallbackProvider.notifier).set(true);
-        }
-      }
+      // Never show mock leads in a real build: a telecaller could call a
+      // sample number or log work against a lead that doesn't exist. Keep
+      // whatever real leads are already on screen (a failed refresh must not
+      // clobber a working inbox) and raise the flag so the screens show a
+      // retry banner. When the server is genuinely unreachable and nothing
+      // has loaded, HomeScreen shows its full "can't reach the server" state
+      // instead (see serverReachableProvider), so the banner stays off.
+      final reachable = ref.read(serverReachableProvider);
+      ref
+          .read(leadsUsingFallbackProvider.notifier)
+          .set(reachable || state.isNotEmpty);
     } finally {
       ref.read(leadsLoadingProvider.notifier).set(false);
     }
