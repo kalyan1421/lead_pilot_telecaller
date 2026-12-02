@@ -29,6 +29,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   String _email = '';
   String _password = '';
   bool _loading = false;
+  bool _obscurePassword = true;
   String? _error;
   _ErrorKind _errorKind = _ErrorKind.validation;
 
@@ -120,6 +121,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
+    final reachable = ref.watch(serverReachableProvider);
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -147,35 +149,35 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               Semantics(
                                 label: 'Asan Innovators logo',
                                 image: true,
-                                child: Image.asset(
-                                  'assets/images/asan_logo.png',
-                                  width: 92,
+                                child: Container(
+                                  width: 80,
                                   height: 72,
-                                  fit: BoxFit.contain,
+                                  padding: const EdgeInsets.all(9),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.white,
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.lg,
+                                    ),
+                                  ),
+                                  child: Image.asset(
+                                    'assets/images/asan_logo.png',
+                                    fit: BoxFit.contain,
+                                    cacheWidth:
+                                        (80 *
+                                                MediaQuery.devicePixelRatioOf(
+                                                  context,
+                                                ))
+                                            .round(),
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 12),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'ASAN INNOVATORS',
-                                    style: AppText.label11.copyWith(
-                                      color: Colors.white.withValues(
-                                        alpha: 0.60,
-                                      ),
-                                      letterSpacing: 1.4,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    'Telecaller workspace',
-                                    style: AppText.display16.copyWith(
-                                      color: Colors.white,
-                                      fontSize: 19,
-                                    ),
-                                  ),
-                                ],
+                              Text(
+                                'Telecaller workspace',
+                                style: AppText.display16.copyWith(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                ),
                               ),
                             ],
                           ),
@@ -224,66 +226,101 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ),
                         ],
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            'Welcome back',
-                            style: AppText.display24.copyWith(fontSize: 24),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Sign in to see your assigned leads.',
-                            style: AppText.body14.copyWith(
-                              color: AppColors.schooner,
+                      child: !reachable
+                          ? NoServerConnectionScreen(
+                              title: "Can't reach the server",
+                              message:
+                                  'Check your internet connection, or the '
+                                  'server may be temporarily down.',
+                              retryLabel: 'Try Again',
+                              onRetry: () => ref
+                                  .read(serverReachableProvider.notifier)
+                                  .retryNow(),
+                              wrapWithScaffold: false,
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  'Welcome back',
+                                  style: AppText.display24.copyWith(
+                                    fontSize: 24,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Sign in to see your assigned leads.',
+                                  style: AppText.body14.copyWith(
+                                    color: AppColors.schooner,
+                                  ),
+                                ),
+                                const SizedBox(height: 28),
+                                FormShell(
+                                  label: 'Email',
+                                  required: true,
+                                  child: LpTextField(
+                                    value: _email,
+                                    onChanged: (v) =>
+                                        setState(() => _email = v),
+                                    focused: true,
+                                    enabled: !_loading,
+                                    keyboardType: TextInputType.emailAddress,
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                FormShell(
+                                  label: 'Password',
+                                  required: true,
+                                  child: LpTextField(
+                                    value: _password,
+                                    onChanged: (v) =>
+                                        setState(() => _password = v),
+                                    obscureText: _obscurePassword,
+                                    enabled: !_loading,
+                                    suffixIcon: IconButton(
+                                      icon: Icon(
+                                        _obscurePassword
+                                            ? Icons.visibility_off_outlined
+                                            : Icons.visibility_outlined,
+                                        size: 20,
+                                        color: AppColors.schooner,
+                                      ),
+                                      tooltip: _obscurePassword
+                                          ? 'Show password'
+                                          : 'Hide password',
+                                      onPressed: () => setState(
+                                        () => _obscurePassword =
+                                            !_obscurePassword,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (_error != null) ...[
+                                  const SizedBox(height: 16),
+                                  _ErrorBanner(
+                                    kind: _errorKind,
+                                    message: _error!,
+                                  ),
+                                ],
+                                const SizedBox(height: 28),
+                                PrimaryButton(
+                                  label: 'Sign in to Asan Telecaller',
+                                  icon: Icons.arrow_forward_rounded,
+                                  onTap: _submit,
+                                  loading: _loading,
+                                ),
+                                const SizedBox(height: 18),
+                                Text(
+                                  'New here? Ask your founder or manager to invite you.\n'
+                                  'Telecallers are added from the web portal.',
+                                  textAlign: TextAlign.center,
+                                  style: AppText.caption11.copyWith(
+                                    color: AppColors.schooner,
+                                    height: 1.55,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(height: 28),
-                          FormShell(
-                            label: 'Email',
-                            required: true,
-                            child: LpTextField(
-                              value: _email,
-                              onChanged: (v) => setState(() => _email = v),
-                              focused: true,
-                              enabled: !_loading,
-                              keyboardType: TextInputType.emailAddress,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          FormShell(
-                            label: 'Password',
-                            required: true,
-                            child: LpTextField(
-                              value: _password,
-                              onChanged: (v) => setState(() => _password = v),
-                              obscureText: true,
-                              enabled: !_loading,
-                            ),
-                          ),
-                          if (_error != null) ...[
-                            const SizedBox(height: 16),
-                            _ErrorBanner(kind: _errorKind, message: _error!),
-                          ],
-                          const SizedBox(height: 28),
-                          PrimaryButton(
-                            label: 'Sign in to Asan Telecaller',
-                            icon: Icons.arrow_forward_rounded,
-                            onTap: _submit,
-                            loading: _loading,
-                          ),
-                          const SizedBox(height: 18),
-                          Text(
-                            'New here? Ask your founder or manager to invite you.\n'
-                            'Telecallers are added from the web portal.',
-                            textAlign: TextAlign.center,
-                            style: AppText.caption11.copyWith(
-                              color: AppColors.schooner,
-                              height: 1.55,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ],
                 ),

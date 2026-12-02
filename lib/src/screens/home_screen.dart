@@ -9,13 +9,29 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart'
 import '../models/lead.dart';
 import '../screens/add_outbound_lead_screen.dart';
 import '../services/call_actions.dart';
+import '../services/local_call_store.dart';
 import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import '../widgets/leadpilot_widgets.dart';
+import '../widgets/recording_required_dialog.dart';
 import '../widgets/schedule_call_sheet.dart';
 import '../widgets/shimmer.dart';
+
+/// Whether the lead list should stay behind a check-in prompt.
+///
+/// Deliberately only true once today's record has actually come back and says
+/// there is no check-in. A null record means the fetch is still in flight or
+/// failed outright (offline, backend down), and locking a telecaller out of
+/// their own leads because attendance could not be read would be far worse
+/// than a missed check-in. Checking out again later does not re-lock the
+/// list — the gate asks "have you started today", not "are you on shift right
+/// now".
+bool inboxNeedsCheckIn(AttendanceState attendance) {
+  final record = attendance.record;
+  return record != null && !record.isCheckedIn;
+}
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -29,7 +45,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _searchController = TextEditingController();
   String _query = '';
 
-  static const _filters = ['All', 'High Intent', 'New', 'Follow-up', 'Cold'];
+  // 'Clients' is a customer-status filter, not an intent bucket like the
+  // others — a client can sit at any score or stage, so it can't be folded
+  // into the intent chips.
+  static const _filters = [
+    'All',
+    'Clients',
+    'High Intent',
+    'New',
+    'Follow-up',
+    'Cold',
+  ];
 
   @override
   void dispose() {
@@ -38,6 +64,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   List<Lead> _applyFilter(List<Lead> all) => switch (_filter) {
+    'Clients' => all.where((l) => l.isClient).toList(),
     'High Intent' =>
       all.where((l) => l.intent.toLowerCase().contains('high')).toList(),
     'New' => all.where((l) => l.score <= 0).toList(),
@@ -54,10 +81,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return all;
     return all
-        .where((l) =>
-            l.name.toLowerCase().contains(q) ||
-            l.phone.toLowerCase().contains(q) ||
-            l.intent.toLowerCase().contains(q))
+        .where(
+          (l) =>
+              l.name.toLowerCase().contains(q) ||
+              l.phone.toLowerCase().contains(q) ||
+              l.intent.toLowerCase().contains(q),
+        )
         .toList();
   }
 
@@ -67,20 +96,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final filtered = _applySearch(_applyFilter(leads));
     final usingFallback = ref.watch(leadsUsingFallbackProvider);
     final loading = ref.watch(leadsLoadingProvider) && leads.isEmpty;
+    // Genuinely unreachable AND nothing to show at all (no real leads, no
+    // mock fallback either — see LeadsController._load) — a full-screen
+    // state beats a bare empty list with no explanation.
+    final noServer = !ref.watch(serverReachableProvider) && leads.isEmpty;
+    final needsCheckIn = inboxNeedsCheckIn(ref.watch(attendanceProvider));
 
     return Scaffold(
       backgroundColor: AppColors.springWood,
       body: SafeArea(
-        child: Column(
-          children: [
-            _buildHeader(context),
-            if (usingFallback)
-              LpFallbackBanner(
-                onRetry: () => ref.read(leadsProvider.notifier).refresh(),
+        child: noServer
+            ? NoServerConnectionScreen(
+                title: "Can't reach the server",
+                message:
+                    'Check your internet connection, or the server may be '
+                    'temporarily down.',
+                retryLabel: 'Try Again',
+                onRetry: () =>
+                    ref.read(serverReachableProvider.notifier).retryNow(),
+                wrapWithScaffold: false,
+              )
+            : Column(
+                children: [
+                  _buildHeader(context),
+                  if (usingFallback)
+                    LpFallbackBanner(
+                      message: leadsFallbackMessage(leads),
+                      onRetry: () => ref.read(leadsProvider.notifier).refresh(),
+                    ),
+                  Expanded(
+                    child: needsCheckIn
+                        ? const _CheckInGate()
+                        : _buildScrollBody(context, filtered, loading),
+                  ),
+                ],
               ),
-            Expanded(child: _buildScrollBody(context, filtered, loading)),
-          ],
-        ),
       ),
     );
   }
@@ -117,9 +167,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                   ),
                 ),
-                if (ref.watch(followUpsProvider).any(
-                  (t) => t.status != FollowUpStatus.done,
-                ))
+                if (ref
+                    .watch(followUpsProvider)
+                    .any((t) => t.status != FollowUpStatus.done))
                   Positioned(
                     right: 9,
                     top: 9,
@@ -159,88 +209,123 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   // ── Scrollable body ────────────────────────────────────────────────────────
 
-  Widget _buildScrollBody(BuildContext context, List<Lead> leads, bool loading) {
+  Widget _buildScrollBody(
+    BuildContext context,
+    List<Lead> leads,
+    bool loading,
+  ) {
     return CustomScrollView(
       slivers: [
         // Stats row — computed from real data.
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.md, AppSpacing.md, 0),
-            child: Builder(builder: (_) {
-              final callLog = ref.watch(callLogProvider);
-              final now = DateTime.now();
-              final callsToday = callLog.where((e) =>
-                  e.calledAt.year == now.year &&
-                  e.calledAt.month == now.month &&
-                  e.calledAt.day == now.day);
-              // Real per-call sentiment from the backend (call_sentiment_label:
-              // the prospect's average turn sentiment, not a score proxy) —
-              // null for a call with no sentiment signal yet (not analyzed, or
-              // a native device-log entry with no backend analysis at all), so
-              // those are correctly excluded rather than miscounted either way.
-              final positiveToday =
-                  callsToday.where((e) => e.sentiment == 'positive').length;
-              final followUpsDue = ref
-                  .watch(followUpsProvider)
-                  .where((t) => t.dueToday && t.status != FollowUpStatus.done)
-                  .length;
-              final highIntent = ref
-                  .watch(leadsProvider)
-                  .where((l) => l.intent.toLowerCase().contains('high'))
-                  .length;
-              return Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _StatTile(
-                          icon: Icons.call_outlined,
-                          label: 'Calls Today',
-                          value: '${callsToday.length}',
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.md,
+              0,
+            ),
+            child: Builder(
+              builder: (_) {
+                // Counted in SQL over the whole log, not by filtering the
+                // loaded page — which would report "today's calls, among the
+                // most recent 60" on a busy day.
+                //
+                // Positive Calls uses real per-call sentiment from the backend
+                // (call_sentiment_label: the prospect's average turn sentiment,
+                // not a score proxy). It is null for a call with no sentiment
+                // signal yet — not analyzed, or a native device-log entry with
+                // no backend analysis at all — so those are correctly excluded
+                // rather than miscounted either way.
+                final stats =
+                    ref.watch(callLogStatsProvider).value ??
+                    const CallLogStats();
+                final callsToday = stats.today;
+                final positiveToday = stats.positiveToday;
+                final followUpsDue = ref
+                    .watch(followUpsProvider)
+                    .where((t) => t.dueToday && t.status != FollowUpStatus.done)
+                    .length;
+                final highIntent = ref
+                    .watch(leadsProvider)
+                    .where((l) => l.intent.toLowerCase().contains('high'))
+                    .length;
+                return Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _StatTile(
+                            icon: Icons.call_outlined,
+                            label: 'Calls Today',
+                            value: '$callsToday',
+                            info:
+                                'Every call logged since midnight today — '
+                                'placed from the app, detected on your phone, '
+                                'or uploaded by you. Resets at midnight.',
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: _StatTile(
-                          icon: Icons.check_circle_outline,
-                          label: 'Positive Calls',
-                          value: '$positiveToday',
-                          valueColor: AppColors.salem,
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: _StatTile(
+                            icon: Icons.check_circle_outline,
+                            label: 'Positive Calls',
+                            value: '$positiveToday',
+                            valueColor: AppColors.salem,
+                            info:
+                                'Today\'s calls where the AI read the '
+                                'prospect as positive overall. Calls not yet '
+                                'analysed are not counted either way, so this '
+                                'can lag Calls Today by a few minutes.',
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _StatTile(
-                          icon: Icons.event_outlined,
-                          label: 'Follow-ups Due',
-                          value: '$followUpsDue',
-                          valueColor: AppColors.tahitiGold,
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _StatTile(
+                            icon: Icons.event_outlined,
+                            label: 'Follow-ups Due',
+                            value: '$followUpsDue',
+                            valueColor: AppColors.tahitiGold,
+                            info:
+                                'Follow-ups scheduled for today that you '
+                                'have not marked done yet. Ones due on a '
+                                'later date are not counted here.',
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: _StatTile(
-                          icon: Icons.bolt,
-                          label: 'High Intent Leads',
-                          value: '$highIntent',
-                          valueColor: AppColors.blueRibbon,
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: _StatTile(
+                            icon: Icons.bolt,
+                            label: 'High Intent Leads',
+                            value: '$highIntent',
+                            valueColor: AppColors.blueRibbon,
+                            info:
+                                'Leads the AI marked high intent from what '
+                                'they said on your calls. This is your whole '
+                                'assigned inbox, not just today.',
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            }),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
         // Search bar
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.md, AppSpacing.md, 0),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.md,
+              0,
+            ),
             child: _buildSearchBar(),
           ),
         ),
@@ -254,7 +339,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         // Lead list, loading skeleton, or empty state
         if (loading)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.sm, AppSpacing.md, 100),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.sm,
+              AppSpacing.md,
+              100,
+            ),
             sliver: SliverList.separated(
               itemCount: 5,
               separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
@@ -289,7 +379,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.md, AppSpacing.sm, AppSpacing.md, 100),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.sm,
+              AppSpacing.md,
+              100,
+            ),
             sliver: SliverList.separated(
               itemCount: leads.length,
               separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.sm),
@@ -309,7 +404,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         Expanded(
           child: Container(
             height: 44,
-            padding: const EdgeInsets.only(left: AppSpacing.sm, right: AppSpacing.xs),
+            padding: const EdgeInsets.only(
+              left: AppSpacing.sm,
+              right: AppSpacing.xs,
+            ),
             decoration: BoxDecoration(
               color: AppColors.white,
               borderRadius: BorderRadius.circular(AppRadius.lg),
@@ -341,8 +439,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       _searchController.clear();
                       setState(() => _query = '');
                     },
-                    child: const Icon(Icons.close,
-                        size: 16, color: AppColors.schooner),
+                    child: const Icon(
+                      Icons.close,
+                      size: 16,
+                      color: AppColors.schooner,
+                    ),
                   ),
               ],
             ),
@@ -359,7 +460,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               children: [
                 Container(
                   decoration: BoxDecoration(
-                    color: filterActive ? AppColors.blueRibbon : AppColors.white,
+                    color: filterActive
+                        ? AppColors.blueRibbon
+                        : AppColors.white,
                     borderRadius: BorderRadius.circular(AppRadius.lg),
                     border: Border.all(
                       color: filterActive
@@ -385,8 +488,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       decoration: BoxDecoration(
                         color: AppColors.white,
                         shape: BoxShape.circle,
-                        border:
-                            Border.all(color: AppColors.blueRibbon, width: 1),
+                        border: Border.all(
+                          color: AppColors.blueRibbon,
+                          width: 1,
+                        ),
                       ),
                     ),
                   ),
@@ -407,7 +512,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ),
       builder: (sheetContext) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.xl),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.xl,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -423,7 +533,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                 ),
               ),
-              Text('Filter leads', style: AppText.display20.copyWith(fontSize: 18)),
+              Text(
+                'Filter leads',
+                style: AppText.display20.copyWith(fontSize: 18),
+              ),
               const SizedBox(height: AppSpacing.md),
               for (final f in _filters)
                 TapScale(
@@ -433,8 +546,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   },
                   child: Container(
                     margin: const EdgeInsets.only(bottom: AppSpacing.xs),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.sm,
+                    ),
                     decoration: BoxDecoration(
                       color: f == _filter
                           ? AppColors.ribbonSurface
@@ -460,8 +575,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                         if (f == _filter)
-                          const Icon(Icons.check,
-                              size: 18, color: AppColors.blueRibbon),
+                          const Icon(
+                            Icons.check,
+                            size: 18,
+                            color: AppColors.blueRibbon,
+                          ),
                       ],
                     ),
                   ),
@@ -531,6 +649,7 @@ class _StatTile extends StatelessWidget {
     required this.label,
     required this.value,
     this.valueColor = AppColors.zeus,
+    required this.info,
   });
 
   final IconData icon;
@@ -538,8 +657,14 @@ class _StatTile extends StatelessWidget {
   final String value;
   final Color valueColor;
 
+  /// Plain-English description of exactly what this number counts.
+  final String info;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      LpInfoTooltip(message: info, child: _tile());
+
+  Widget _tile() {
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
@@ -563,6 +688,7 @@ class _StatTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              LpInfoTooltip.hintIcon,
             ],
           ),
           const SizedBox(height: AppSpacing.xs),
@@ -575,6 +701,77 @@ class _StatTile extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Stands in for the lead list until the telecaller checks in for the day.
+///
+/// Attendance was previously self-service on the Profile tab, which meant a
+/// telecaller could work a whole day of calls without a shift ever being
+/// recorded — leaving the founder's attendance and per-hour numbers reading
+/// as if nobody worked. Putting the check-in in front of the leads makes
+/// starting the day the first thing that happens, without hiding the rest of
+/// the app: Calls, Follow-ups and Profile are all still reachable.
+class _CheckInGate extends ConsumerWidget {
+  const _CheckInGate();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final busy = ref.watch(attendanceProvider).actionInProgress;
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: const BoxDecoration(
+                color: AppColors.ribbonSurface,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.login,
+                size: 30,
+                color: AppColors.blueRibbon,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              'Check in to start your day',
+              style: AppText.display16,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              'Your leads open once you are on shift. Checking in is what '
+              'puts your calls and hours on your record.',
+              style: AppText.body13.copyWith(color: AppColors.schooner),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            SizedBox(
+              width: double.infinity,
+              child: PrimaryButton(
+                label: busy ? 'Checking in…' : 'Check In',
+                icon: busy ? null : Icons.login,
+                onTap: busy
+                    ? null
+                    : () => ref.read(attendanceProvider.notifier).checkIn(),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              'Calls, Follow-ups and Profile stay open below.',
+              style: AppText.caption11.copyWith(color: AppColors.tide),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -671,11 +868,27 @@ class _LeadTile extends ConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Name
-                        Text(
-                          lead.name,
-                          style: AppText.display16,
-                          overflow: TextOverflow.ellipsis,
+                        // Name (+ a customer marker, since a client can appear
+                        // anywhere in this list regardless of score or stage)
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                lead.name,
+                                style: AppText.display16,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (lead.isClient) ...[
+                              const SizedBox(width: AppSpacing.xxs),
+                              const Icon(
+                                Icons.verified,
+                                size: 14,
+                                color: AppColors.salem,
+                                semanticLabel: 'Client',
+                              ),
+                            ],
+                          ],
                         ),
                         const SizedBox(height: 3),
                         // Phone
@@ -760,7 +973,9 @@ class _LeadTile extends ConsumerWidget {
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
-                                color: AppColors.blueRibbon.withValues(alpha: 0.25),
+                                color: AppColors.blueRibbon.withValues(
+                                  alpha: 0.25,
+                                ),
                                 offset: const Offset(0, 2),
                                 blurRadius: 4,
                               ),
@@ -810,6 +1025,11 @@ class _LeadTile extends ConsumerWidget {
   }
 
   Future<void> _startQuickCall(BuildContext context, WidgetRef ref) async {
+    // A call this phone cannot record produces no transcript, score or lead
+    // memory — so it is stopped here, with the fix offered in the dialog.
+    if (!await ensureCallCanBeRecorded(context)) return;
+    if (!context.mounted) return;
+
     final lastCall = lead.history.isNotEmpty ? lead.history.first : null;
     final result = await startCallWithNotesBubble(
       leadId: lead.id,

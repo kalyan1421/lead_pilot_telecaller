@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Required for the release APK to reach the backend API. Flutter only auto-adds
          INTERNET to the debug/profile manifests, not release. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -10,22 +11,40 @@
          this app). Google Play restricted permission — read-only; deliberately
          NOT requesting WRITE_CALL_LOG, which this app never needs. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- The call_log plugin's own manifest declares WRITE_CALL_LOG, which the
+         merger would otherwise pull into our APK. We never write call history,
+         and shipping it forces a Play "SMS and Call Log permissions"
+         declaration for a permission only default-dialer apps can justify —
+         so strip it at merge time. Verify after any call_log upgrade with:
+           grep WRITE_CALL_LOG build/app/intermediates/merged_manifest/release/*/AndroidManifest.xml -->
+    <uses-permission android:name="android.permission.WRITE_CALL_LOG" tools:node="remove" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Xiaomi/Oppo/Vivo-class OEM battery managers routinely kill the call
          overlay/auto-return foreground service mid-call, which silently
          breaks the whole auto-capture chain. Lets us ask the user to
          whitelist the app from battery optimization (see MainActivity's
-         requestBatteryOptimizationExemptionIfNeeded). -->
+         requestBatteryOptimizationExemption). -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Read the audio file the device dialer saves after a call (auto-record).
-         Android 11+ needs "All files access"; older devices use READ_EXTERNAL_STORAGE. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Read the audio file the device dialer saves after a call (auto-record),
+         via a MediaStore query (CallRecordingMediaStore.kt) — NOT raw filesystem
+         access, so this deliberately does NOT declare MANAGE_EXTERNAL_STORAGE
+         ("All files access"): Google Play rejected that declaration, requiring
+         the MediaStore approach used here instead. -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Save a lead the telecaller creates into the phone's address book, so
+         that lead's NAME shows in the system dialer when they ring back
+         instead of an unknown number. READ is needed too: the write dedupes
+         against the existing contact for that number, so re-saving a lead
+         updates one card rather than spawning a second.
+         Google Play reviews WRITE_CONTACTS — a permission declaration is
+         required on the release that ships this. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
 
     <!-- Local notifications (follow-up call reminders) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -70,6 +89,17 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Status-bar icon + accent for pushes that arrive without an
+             explicit android notification config (see
+             backend app/utils/push_notifications.py, which sends a bare
+             `messaging.Notification`). Must be a white-on-transparent
+             silhouette: Android throws the icon's colours away. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
         <!-- flutter_local_notifications: required for scheduled (exact-alarm) notifications -->
         <receiver
             android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
@@ -89,6 +119,17 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="call_notes_overlay" />
+        </service>
+        <!-- Always-on (while enabled in Profile) detector for calls placed or
+             received outside the app, so a call to a lead's number is captured
+             and analysed the same way an app-placed call is. -->
+        <service
+            android:name=".CallDetectionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="lead_call_detection" />
         </service>
     </application>
     <!-- Required to query activities that can process text, see:

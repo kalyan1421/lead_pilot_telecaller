@@ -6,13 +6,18 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppSpacing;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../services/permission_bootstrap.dart';
+import '../services/auto_capture_settings.dart';
+import '../services/call_actions.dart';
+import '../services/call_detection_bridge.dart';
+import '../services/app_permissions.dart';
 import '../state/call_capture.dart';
+import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import 'home_screen.dart';
 import 'calls_screen.dart';
 import 'follow_ups_screen.dart';
+import 'permissions_screen.dart';
 import 'profile_screen.dart';
 
 /// What the Android back button should do while the tab shell is showing.
@@ -63,17 +68,25 @@ class _MainShellState extends ConsumerState<MainShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Onboarding no longer runs before this screen, so request phone +
-    // notification access here instead, as soon as the dashboard opens.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => PermissionBootstrap.requestStartup(),
-    );
+    // Two permissions used to be requested silently here, with the rest
+    // sprung on the telecaller mid-task and none of them ever explained. Now
+    // the full list is shown up front with a reason against each — and shown
+    // again on every launch while anything is still missing, since a
+    // half-granted phone silently loses recordings and reminders. The screen
+    // is dismissable, so this can never lock anyone out.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _promptForPermissions());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  Future<void> _promptForPermissions() async {
+    final missing = await const AppPermissions().missing();
+    if (missing.isEmpty || !mounted) return;
+    await PermissionsScreen.show(context);
   }
 
   @override
@@ -88,6 +101,10 @@ class _MainShellState extends ConsumerState<MainShell>
     // catches every resume regardless of which tab is showing.
     if (state == AppLifecycleState.resumed) {
       unawaited(ref.read(callCaptureProvider.notifier).drainOutbox());
+      // The founder may have changed the organisation name/logo in the web
+      // portal while this app was backgrounded. Refresh it so the signed-in
+      // headers update without requiring the telecaller to log out or restart.
+      ref.invalidate(orgProfileProvider);
     }
   }
 
@@ -122,6 +139,29 @@ class _MainShellState extends ConsumerState<MainShell>
 
   @override
   Widget build(BuildContext context) {
+    // The native detector's lifetime follows the consent toggle. No
+    // fireImmediately needed: the setting always starts false and flips to its
+    // stored value once SharedPreferences loads, so an already-enabled setting
+    // arrives here as a change on every app start.
+    ref.listen<bool>(autoCaptureEnabledProvider, (previous, next) {
+      if (next) {
+        unawaited(startCallDetection());
+      } else if (previous == true) {
+        unawaited(stopCallDetection());
+      }
+    });
+
+    // A call ended somewhere on this phone. If it was to or from a lead, it
+    // gets captured and analysed silently — no navigation, no interruption.
+    ref.listen(callDetectionEventsProvider, (previous, next) {
+      next.whenData((call) {
+        if (!ref.read(autoCaptureEnabledProvider)) return;
+        unawaited(
+          ref.read(callCaptureProvider.notifier).handleDetectedCall(call),
+        );
+      });
+    });
+
     return PopScope(
       // We handle back ourselves (tab switch / exit prompt) rather than letting
       // the framework pop the route, which would exit the app immediately.

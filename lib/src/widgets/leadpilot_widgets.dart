@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppRadius, AppSpacing;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/lead.dart';
+import '../services/session_store.dart';
+import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import 'organization_logo.dart';
 
 class LpScreen extends StatelessWidget {
   const LpScreen({
@@ -50,7 +54,7 @@ class LpScreen extends StatelessWidget {
   }
 }
 
-class LpTopBar extends StatelessWidget {
+class LpTopBar extends ConsumerWidget {
   const LpTopBar({
     super.key,
     required this.title,
@@ -65,7 +69,9 @@ class LpTopBar extends StatelessWidget {
   final VoidCallback? onBack;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final org = ref.watch(orgProfileProvider).value;
+    final orgName = org?.name ?? ref.watch(sessionProvider).orgName ?? '';
     return Container(
       height: 75,
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
@@ -80,16 +86,7 @@ class LpTopBar extends StatelessWidget {
             onTap: onBack ?? () => Navigator.of(context).maybePop(),
           ),
           const AppGap(10, axis: Axis.horizontal),
-          Semantics(
-            label: 'Asan Innovators logo',
-            image: true,
-            child: Image.asset(
-              'assets/images/asan_logo.png',
-              width: 46,
-              height: 40,
-              fit: BoxFit.contain,
-            ),
-          ),
+          OrganizationLogo(orgName: orgName, url: org?.logoUrl, size: 42),
           const AppGap(10, axis: Axis.horizontal),
           Expanded(
             child: Column(
@@ -124,7 +121,7 @@ class LpTopBar extends StatelessWidget {
 /// Shared header for the four bottom-tab screens (Inbox, Calls, Follow-ups,
 /// Profile) so they all share one consistent "app bar". A white bar with a
 /// bottom border, a big title, an optional subtitle, and trailing actions.
-class LpTabHeader extends StatelessWidget {
+class LpTabHeader extends ConsumerWidget {
   const LpTabHeader({
     super.key,
     required this.title,
@@ -139,7 +136,9 @@ class LpTabHeader extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final org = ref.watch(orgProfileProvider).value;
+    final orgName = org?.name ?? ref.watch(sessionProvider).orgName ?? '';
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 12, 16, 16),
       decoration: const BoxDecoration(
@@ -149,16 +148,7 @@ class LpTabHeader extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Semantics(
-            label: 'Asan Innovators logo',
-            image: true,
-            child: Image.asset(
-              'assets/images/asan_logo.png',
-              width: 52,
-              height: 42,
-              fit: BoxFit.contain,
-            ),
-          ),
+          OrganizationLogo(orgName: orgName, url: org?.logoUrl, size: 46),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -407,6 +397,18 @@ class LeadSummaryCard extends StatelessWidget {
                       background: AppColors.foam,
                       border: AppColors.iceCold,
                     ),
+                    // Sits with the source/intent pills rather than in the
+                    // pipeline strip below: being a customer is a fact about
+                    // the person, not a position in the deal pipeline (a
+                    // reopened deal leaves them a client).
+                    if (lead.isClient)
+                      const LpPill(
+                        label: 'Client',
+                        icon: Icons.verified_outlined,
+                        foreground: AppColors.salem,
+                        background: AppColors.foam,
+                        border: AppColors.iceCold,
+                      ),
                   ],
                 ),
                 if (totalCalls != null || lastContactLabel != null) ...[
@@ -451,6 +453,34 @@ class LeadSummaryCard extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                ],
+                // Only when SOMEONE ELSE added this lead. A telecaller
+                // reading "Added by <their own name>" on a lead they typed in
+                // themselves learns nothing; the line exists for the case
+                // where a founder added the lead and assigned it out, and an
+                // unfamiliar lead in the queue needs an explanation.
+                if (lead.addedByName != null &&
+                    lead.addedByRole != null &&
+                    lead.addedByRole != 'telecaller') ...[
+                  const AppGap.xs(),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.person_add_alt_outlined,
+                        size: 12,
+                        color: AppColors.schooner,
+                      ),
+                      const AppGap(4, axis: Axis.horizontal),
+                      Expanded(
+                        child: Text(
+                          'Added by ${lead.addedByName}',
+                          style: AppText.caption11.copyWith(
+                            color: AppColors.schooner,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -542,6 +572,47 @@ class _ScoreRingPainter extends CustomPainter {
       oldDelegate.progress != progress || oldDelegate.color != color;
 }
 
+/// Wraps a summary tile in a tap-to-open explanation of the number it shows.
+///
+/// Counts on the dashboards are the product of real rules — which calls count
+/// as "today", what makes a call positive, when a follow-up turns overdue —
+/// and a telecaller comparing their tile against their own memory of the day
+/// has no way to see those rules. Tap, rather than the framework default of
+/// long-press, because nothing else on these screens rewards a long press so
+/// nobody would find it; long-press keeps working too, which is what
+/// TalkBack uses.
+class LpInfoTooltip extends StatelessWidget {
+  const LpInfoTooltip({super.key, required this.message, required this.child});
+
+  final String message;
+  final Widget child;
+
+  /// The affordance that marks a tile as tappable. Sized to sit inline with
+  /// a tile's label row without pushing the value off its baseline.
+  static const hintIcon = Icon(
+    Icons.info_outline,
+    size: 12,
+    color: AppColors.tide,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: message,
+      triggerMode: TooltipTriggerMode.tap,
+      showDuration: const Duration(seconds: 6),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppColors.zeus,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      textStyle: AppText.body13.copyWith(color: AppColors.white, fontSize: 12),
+      child: child,
+    );
+  }
+}
+
 class MetricTile extends StatelessWidget {
   const MetricTile({
     super.key,
@@ -549,6 +620,7 @@ class MetricTile extends StatelessWidget {
     required this.value,
     this.valueColor = AppColors.zeus,
     this.mono = false,
+    this.info,
   });
 
   final String label;
@@ -556,15 +628,39 @@ class MetricTile extends StatelessWidget {
   final Color valueColor;
   final bool mono;
 
+  /// Plain-English description of exactly what this number counts. When set,
+  /// the tile becomes tappable and shows it — see [LpInfoTooltip].
+  final String? info;
+
   @override
   Widget build(BuildContext context) {
+    final tile = _tile();
+    final message = info;
+    return message == null
+        ? tile
+        : LpInfoTooltip(message: message, child: tile);
+  }
+
+  Widget _tile() {
     return LpCard(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
       child: Column(
         children: [
-          Text(
-            label.toUpperCase(),
-            style: AppText.label11.copyWith(fontSize: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(
+                child: Text(
+                  label.toUpperCase(),
+                  style: AppText.label11.copyWith(fontSize: 10),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (info != null) ...[
+                const SizedBox(width: 3),
+                LpInfoTooltip.hintIcon,
+              ],
+            ],
           ),
           const AppGap.xxs(),
           Text(
@@ -871,6 +967,7 @@ class LpTextField extends StatelessWidget {
     this.obscureText = false,
     this.keyboardType,
     this.enabled = true,
+    this.suffixIcon,
   });
 
   final String value;
@@ -879,6 +976,7 @@ class LpTextField extends StatelessWidget {
   final int maxLines;
   final bool obscureText;
   final TextInputType? keyboardType;
+  final Widget? suffixIcon;
 
   /// False while a submit using this field's value is in flight, so the user
   /// can't edit (or double-submit) mid-request.
@@ -904,6 +1002,7 @@ class LpTextField extends StatelessWidget {
           horizontal: 15,
           vertical: maxLines == 1 ? 15 : 12,
         ),
+        suffixIcon: suffixIcon,
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(
