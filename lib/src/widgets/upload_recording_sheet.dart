@@ -12,6 +12,7 @@ import '../core/api/api_exception.dart';
 import '../data/lead_repository.dart';
 import '../models/call_recording.dart';
 import '../models/lead.dart';
+import '../routing/app_router.dart';
 import '../screens/call_detail_screen.dart';
 import '../services/call_recording_service.dart';
 import '../services/local_upload_ledger.dart';
@@ -619,7 +620,7 @@ class _UploadRecordingSheetState extends ConsumerState<UploadRecordingSheet> {
                         // instead of leaving the telecaller to find this
                         // call in history and tap into it themselves.
                         router.push(
-                          '/leads/${widget.leadId}/calls/$_callId',
+                          callDetailPath(widget.leadId, _callId!),
                           extra: CallDetailArgs(
                             leadName: widget.leadName,
                             calledAt: _callDate,

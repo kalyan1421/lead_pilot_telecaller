@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 
 import '../core/api/api_config.dart';
@@ -22,6 +23,9 @@ import '../theme/app_spacing.dart';
 /// Errors are deliberately split rather than collapsed into one "couldn't
 /// play" message: a call that was never recorded is a different situation from
 /// a server that can't be reached, and only one of them is worth a retry.
+/// [PlayerException.code] cannot make that split — on Android it carries
+/// `ExoPlaybackException.type` (0/1/2), never the HTTP status — so the status
+/// is read from a one-byte ranged request in [_probeStatus] instead.
 class CallRecordingPlayer extends ConsumerStatefulWidget {
   const CallRecordingPlayer({
     super.key,
@@ -41,7 +45,15 @@ class CallRecordingPlayer extends ConsumerStatefulWidget {
 }
 
 class _CallRecordingPlayerState extends ConsumerState<CallRecordingPlayer> {
-  final AudioPlayer _player = AudioPlayer();
+  // `useProxyForRequestHeaders: false` is load-bearing, not a tweak. Left at
+  // its default, just_audio serves the recording to ExoPlayer through a local
+  // *cleartext* HTTP proxy on 127.0.0.1 — which release builds block outright,
+  // since only `android/app/src/debug/AndroidManifest.xml` sets
+  // `usesCleartextTraffic`. That is why playback worked in debug and failed on
+  // every recording in the Play build. With the proxy off, ExoPlayer attaches
+  // the Authorization header itself (`setDefaultRequestProperties`) and talks
+  // to the HTTPS backend directly.
+  final AudioPlayer _player = AudioPlayer(useProxyForRequestHeaders: false);
   String? _error;
   bool _retryable = false;
   bool _loading = true;
@@ -87,30 +99,68 @@ class _CallRecordingPlayerState extends ConsumerState<CallRecordingPlayer> {
         ),
       );
       if (mounted) setState(() => _loading = false);
-    } on PlayerException catch (e) {
-      // PlayerException carries the HTTP status for a network source, which
-      // is what separates "never recorded" from "server had a problem".
+    } on PlayerInterruptedException {
+      // A newer _load() superseded this one (the widget was re-pointed at a
+      // different call). The winning load owns the UI state; say nothing.
+      return;
+    } catch (_) {
+      // Ask the endpoint itself what went wrong. The player's own exception
+      // can't say: on Android its `code` is an ExoPlayer error *type*, so the
+      // old `code == 404` test never matched and every failure — including a
+      // call that simply was never recorded — was reported as a server fault.
+      final status = await _probeStatus(token);
       if (!mounted) return;
       setState(() {
         _loading = false;
-        if (e.code == 404) {
-          _error = 'No recording was saved for this call.';
-          _retryable = false;
-        } else if (e.code == 401 || e.code == 403) {
-          _error = "You don't have access to this recording.";
-          _retryable = false;
-        } else {
-          _error = "The server couldn't return this recording.";
-          _retryable = true;
+        switch (status) {
+          case 404:
+            _error = 'No recording was saved for this call.';
+            _retryable = false;
+          case 401:
+          case 403:
+            _error = "You don't have access to this recording.";
+            _retryable = false;
+          case null:
+            _error = "Couldn't reach the server to load this recording.";
+            _retryable = true;
+          case final int s when s >= 500:
+            _error = "The server couldn't return this recording.";
+            _retryable = true;
+          default:
+            // The bytes are there and were served; the device could not decode
+            // them. Saying "the server failed" would send the telecaller
+            // chasing the wrong thing.
+            _error = "This recording couldn't be played on this device.";
+            _retryable = true;
         }
       });
+    }
+  }
+
+  /// The audio endpoint's real HTTP status, or null when the server could not
+  /// be reached at all.
+  ///
+  /// Streamed and closed without reading the body, so this costs a status line
+  /// rather than a recording — the `Range` header alone wouldn't guarantee
+  /// that against a server build that predates range support.
+  Future<int?> _probeStatus(String token) async {
+    final client = http.Client();
+    try {
+      final request =
+          http.Request(
+              'GET',
+              ApiConfig.uri(ApiEndpoints.callAudio(widget.callId)),
+            )
+            ..headers.addAll({
+              'Authorization': 'Bearer $token',
+              'Range': 'bytes=0-0',
+            });
+      final response = await client.send(request).timeout(ApiConfig.timeout);
+      return response.statusCode;
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = "Couldn't reach the server to load this recording.";
-        _retryable = true;
-      });
+      return null;
+    } finally {
+      client.close();
     }
   }
 
@@ -285,7 +335,9 @@ class _PlayButton extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: busy ? AppColors.merlin.withValues(alpha: 0.4) : AppColors.merlin,
+            color: busy
+                ? AppColors.merlin.withValues(alpha: 0.4)
+                : AppColors.merlin,
             shape: BoxShape.circle,
           ),
           child: busy

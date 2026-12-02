@@ -14,6 +14,19 @@ import '../screens/pre_call_screen.dart';
 import '../screens/recording_check_screen.dart';
 import '../services/session_store.dart';
 
+/// The Call Detail route pattern, and the only place a path to it is built.
+///
+/// It is nested UNDER the lead — `CallDetailScreen` needs the lead id for its
+/// back-fallback — and go_router renders its "no page found" page for anything
+/// that doesn't match the pattern exactly. A hand-written `/calls/$callId`
+/// elsewhere in the app is therefore a dead link, which is what happened to
+/// Lead Detail's "View full analysis" button; [callDetailPath] exists so there
+/// is nothing left to hand-write.
+const String callDetailRoute = '/leads/:id/calls/:callId';
+
+String callDetailPath(String leadId, String callId) =>
+    '/leads/$leadId/calls/$callId';
+
 final appRouterProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     initialLocation: '/login',
@@ -91,7 +104,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(
-        path: '/leads/:id/calls/:callId',
+        path: callDetailRoute,
         builder: (context, state) => CallDetailScreen(
           leadId: state.pathParameters['id']!,
           callId: state.pathParameters['callId']!,

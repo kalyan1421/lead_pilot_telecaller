@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../routing/app_router.dart';
 import '../widgets/schedule_call_sheet.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -173,7 +174,7 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.pushReplacement(
-        '/leads/${widget.leadId}/calls/$callId',
+        callDetailPath(widget.leadId, callId),
         extra: CallDetailArgs(
           leadName: lead.name,
           calledAt: capture?.recording?.recordedAt,

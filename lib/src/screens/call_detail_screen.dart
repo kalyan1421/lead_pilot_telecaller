@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppRadius, AppSpacing;
 
+import '../core/api/api_exception.dart';
 import '../data/lead_repository.dart';
 import '../routing/back_navigation.dart';
 import '../state/providers.dart';
@@ -145,6 +146,14 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
 
   void _goBack() => goBackOr(context, '/leads/${widget.leadId}');
 
+  /// Re-fetches all three parts. An assignment expression returns the assigned
+  /// Future, so the body is a block to keep setState's callback synchronous.
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
+
   // Summary tab's own "View English" toggle — independent of the transcript
   // one above, since a telecaller may only care about one or the other.
   bool _showSummaryEnglish = false;
@@ -172,20 +181,46 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
     super.dispose();
   }
 
+  /// Transcript, analysis and score, each fetched independently.
+  ///
+  /// They used to share one fate: the transcript was awaited bare, so any
+  /// failure on it threw away the analysis and score too and left the whole
+  /// screen — recording bar included — as a single error page. They are three
+  /// separate backend reads of three separate rows, and one being missing
+  /// says nothing about the other two.
   Future<_CallDetailData> _load() async {
     final repo = ref.read(leadRepositoryProvider);
-    final transcript = await repo.transcript(widget.callId);
-    final analysis = await repo
-        .leadAnalysis(widget.callId)
-        .catchError((_) => <String, dynamic>{});
-    final score = await repo
-        .callScore(widget.callId)
-        .catchError((_) => <String, dynamic>{});
+    // Started together, awaited one by one — three round trips in the time of
+    // one. `_fetch` never throws, so an early failure can't become an
+    // unhandled error while its sibling is still in flight.
+    final transcriptRequest = _fetch(() => repo.transcript(widget.callId));
+    final analysisRequest = _fetch(() => repo.leadAnalysis(widget.callId));
+    final scoreRequest = _fetch(() => repo.callScore(widget.callId));
+    final transcript = await transcriptRequest;
+    final analysis = await analysisRequest;
+    final score = await scoreRequest;
     return _CallDetailData(
-      transcript: transcript,
-      analysis: analysis,
-      score: score,
+      transcript: transcript.value ?? const TranscriptResult(turns: []),
+      analysis: analysis.value ?? const {},
+      analysisError: analysis.error,
+      score: score.value ?? const {},
+      scoreError: score.error,
+      transcriptError: transcript.error,
     );
+  }
+
+  /// Runs [fetch] and separates "the backend has nothing stored for this call"
+  /// (404 — the pipeline hasn't produced it yet) from "the request failed",
+  /// which are told to the telecaller as different things.
+  static Future<_Part<T>> _fetch<T>(Future<T> Function() fetch) async {
+    try {
+      return _Part<T>(value: await fetch());
+    } on ApiException catch (e) {
+      if (e.isNotFound) return _Part<T>();
+      return _Part<T>(error: e.detail ?? e.message);
+    } catch (e) {
+      return _Part<T>(error: e.toString());
+    }
   }
 
   Future<void> _toggleEnglish() async {
@@ -387,13 +422,7 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                     Expanded(
                       child: LpErrorState(
                         message: snapshot.error.toString(),
-                        onRetry: () {
-                          // An assignment expression returns the assigned Future;
-                          // use a block so setState's callback remains synchronous.
-                          setState(() {
-                            _future = _load();
-                          });
-                        },
+                        onRetry: _reload,
                       ),
                     ),
                   ],
@@ -468,6 +497,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                           leadId: widget.leadId,
                           analysis: activeAnalysis,
                           analysing: data.analysis.isEmpty,
+                          loadError: data.analysisError,
+                          onRetry: _reload,
                           language: data.transcript.language,
                           showEnglish: _showSummaryEnglish,
                           translating: _summaryTranslating,
@@ -478,6 +509,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                         ),
                         _ScoreTab(
                           rings: activeScore,
+                          loadError: data.scoreError,
+                          onRetry: _reload,
                           language: data.transcript.language,
                           showEnglish: _showScoreEnglish,
                           translating: _scoreTranslating,
@@ -488,6 +521,8 @@ class _CallDetailScreenState extends ConsumerState<CallDetailScreen> {
                           leadName: widget.args?.leadName ?? 'Lead',
                           calledAt: widget.args?.calledAt,
                           duration: duration,
+                          loadError: data.transcriptError,
+                          onRetry: _reload,
                           language: data.transcript.language,
                           showEnglish: _showEnglish,
                           translating: _translating,
@@ -556,11 +591,29 @@ class _CallDetailData {
     required this.transcript,
     required this.analysis,
     required this.score,
+    this.transcriptError,
+    this.analysisError,
+    this.scoreError,
   });
 
   final TranscriptResult transcript;
   final Map<String, dynamic> analysis;
   final Map<String, dynamic> score;
+
+  /// Non-null when that part could not be fetched at all — as opposed to
+  /// being empty because the backend has not produced it yet.
+  final String? transcriptError;
+  final String? analysisError;
+  final String? scoreError;
+}
+
+/// One independently-fetched part of [_CallDetailData]: a value, an error, or
+/// neither (a 404 — nothing stored for this call yet).
+class _Part<T> {
+  const _Part({this.value, this.error});
+
+  final T? value;
+  final String? error;
 }
 
 // ─── Header (shared across all 3 tabs) ─────────────────────────────────────
@@ -695,6 +748,8 @@ class _SummaryTab extends ConsumerWidget {
     required this.leadId,
     required this.analysis,
     required this.analysing,
+    required this.loadError,
+    required this.onRetry,
     required this.language,
     required this.showEnglish,
     required this.translating,
@@ -706,6 +761,10 @@ class _SummaryTab extends ConsumerWidget {
   final String leadId;
   final Map<String, dynamic> analysis;
   final bool analysing;
+
+  /// Why the analysis could not be fetched, if that is why it is missing.
+  final String? loadError;
+  final VoidCallback onRetry;
   final String? language;
   final bool showEnglish;
   final bool translating;
@@ -715,6 +774,16 @@ class _SummaryTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // A failed fetch used to land here too, so a call whose analysis could not
+    // be loaded showed the "Analysing call…" spinner forever — no error, no
+    // retry, nothing to do but wait for something that was never coming.
+    if (loadError != null) {
+      return _LoadFailed(
+        what: 'analysis',
+        message: loadError!,
+        onRetry: onRetry,
+      );
+    }
     if (analysing) {
       return ListView(
         padding: const EdgeInsets.all(AppSpacing.md),
@@ -1078,6 +1147,50 @@ class _EditKeyPointsSheetState extends State<_EditKeyPointsSheet> {
   }
 }
 
+/// What a tab shows when its own backend read failed — as opposed to the
+/// backend having nothing for this call yet, which each tab words in its own
+/// terms ("Analysing call…", "Score not available yet").
+class _LoadFailed extends StatelessWidget {
+  const _LoadFailed({
+    required this.what,
+    required this.message,
+    required this.onRetry,
+  });
+
+  final String what;
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off_outlined, size: 28, color: AppColors.schooner),
+            const AppGap.sm(),
+            Text(
+              "Couldn't load this call's $what.",
+              textAlign: TextAlign.center,
+              style: AppText.body14,
+            ),
+            const AppGap.xs(),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: AppText.caption11.copyWith(color: AppColors.schooner),
+            ),
+            const AppGap.sm(),
+            TextButton(onPressed: onRetry, child: const Text('Retry')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AnalysingBanner extends StatelessWidget {
   const _AnalysingBanner();
 
@@ -1155,6 +1268,8 @@ class _SkeletonCard extends StatelessWidget {
 class _ScoreTab extends StatelessWidget {
   const _ScoreTab({
     required this.rings,
+    required this.loadError,
+    required this.onRetry,
     required this.language,
     required this.showEnglish,
     required this.translating,
@@ -1162,6 +1277,8 @@ class _ScoreTab extends StatelessWidget {
   });
 
   final Map<String, dynamic> rings;
+  final String? loadError;
+  final VoidCallback onRetry;
   final String? language;
   final bool showEnglish;
   final bool translating;
@@ -1169,6 +1286,9 @@ class _ScoreTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (loadError != null) {
+      return _LoadFailed(what: 'score', message: loadError!, onRetry: onRetry);
+    }
     if (rings.isEmpty) {
       return Center(
         child: Text(
@@ -1619,6 +1739,8 @@ class _TranscriptTab extends StatelessWidget {
     required this.leadName,
     required this.calledAt,
     required this.duration,
+    required this.loadError,
+    required this.onRetry,
     required this.language,
     required this.showEnglish,
     required this.translating,
@@ -1632,6 +1754,8 @@ class _TranscriptTab extends StatelessWidget {
   final String leadName;
   final DateTime? calledAt;
   final Duration? duration;
+  final String? loadError;
+  final VoidCallback onRetry;
   final String? language;
   final bool showEnglish;
   final bool translating;
@@ -1647,6 +1771,14 @@ class _TranscriptTab extends StatelessWidget {
         ? (_langNames[language] ?? language!)
         : null;
     final canTranslate = language != 'en' && turns.isNotEmpty;
+
+    if (loadError != null) {
+      return _LoadFailed(
+        what: 'transcript',
+        message: loadError!,
+        onRetry: onRetry,
+      );
+    }
 
     final filtered = query.isEmpty
         ? turns

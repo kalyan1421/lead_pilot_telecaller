@@ -11,6 +11,7 @@ import '../core/api/api_exception.dart';
 import '../data/lead_repository.dart';
 import '../models/call_recording.dart';
 import '../models/lead.dart';
+import '../routing/app_router.dart';
 import '../services/local_upload_ledger.dart';
 import '../services/local_upload_outbox.dart';
 import '../services/upload_error_copy.dart';
@@ -429,7 +430,7 @@ class _AddOutboundLeadScreenState extends ConsumerState<AddOutboundLeadScreen> {
         // this call in the lead's history and tap into it themselves.
         final name = ref.read(outboundLeadDraftProvider).name.trim();
         _closeAndPush(
-          '/leads/$key/calls/$_callId',
+          callDetailPath(key, _callId!),
           extra: CallDetailArgs(
             leadName: name,
             calledAt: _callDate,

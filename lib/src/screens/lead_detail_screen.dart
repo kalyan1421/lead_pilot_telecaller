@@ -6,6 +6,7 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart';
 
 import '../core/api/api_exception.dart';
 import '../models/lead.dart';
+import '../routing/app_router.dart';
 import '../routing/back_navigation.dart';
 import '../services/call_actions.dart';
 import '../state/providers.dart';
@@ -1218,7 +1219,7 @@ class CallHistoryPanel extends StatelessWidget {
                   // uploaded) fall back to the live-capture screen.
                   onTap: () => history[i].callId != null
                       ? context.push(
-                          '/leads/$leadId/calls/${history[i].callId}',
+                          callDetailPath(leadId, history[i].callId!),
                           extra: CallDetailArgs(
                             leadName: leadName,
                             calledAt: history[i].calledAt,
@@ -1412,7 +1413,7 @@ class LatestCallPanel extends StatelessWidget {
             label: 'View full analysis',
             icon: Icons.assessment_outlined,
             onTap: () => context.push(
-              '/calls/${call.callId}',
+              callDetailPath(lead.id, call.callId),
               extra: CallDetailArgs(
                 leadName: lead.name,
                 calledAt: call.timestamp,
