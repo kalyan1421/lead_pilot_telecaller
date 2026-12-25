@@ -63,6 +63,15 @@ class LeadOverride {
         propertyInterest: lead.propertyInterest,
         nextStep: lead.nextStep,
         pendingCommitments: lead.pendingCommitments,
+        addedByName: lead.addedByName,
+        addedByRole: lead.addedByRole,
+        isClient: lead.isClient,
+        clientSince: lead.clientSince,
+        latestCall: lead.latestCall,
+        rowId: lead.rowId,
+        dnd: lead.dnd,
+        activity: lead.activity,
+        enquiries: lead.enquiries,
       );
 }
 

@@ -57,6 +57,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           .setSession(
             token: map['access_token'] as String,
             user: map['user'] as Map<String, dynamic>,
+            refreshToken: map['refresh_token'] as String?,
           );
       ref.invalidate(userProfileProvider);
       ref.invalidate(orgProfileProvider);

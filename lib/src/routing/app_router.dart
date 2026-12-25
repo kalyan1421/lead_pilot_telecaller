@@ -12,6 +12,7 @@ import '../screens/notifications_screen.dart';
 import '../screens/post_call_screen.dart';
 import '../screens/pre_call_screen.dart';
 import '../screens/recording_check_screen.dart';
+import '../screens/visits_screen.dart';
 import '../services/session_store.dart';
 
 /// The Call Detail route pattern, and the only place a path to it is built.
@@ -79,6 +80,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/outbound/add',
         builder: (context, state) => const AddOutboundLeadScreen(),
+      ),
+      GoRoute(
+        path: '/visits',
+        builder: (context, state) => const VisitsScreen(),
       ),
       GoRoute(
         path: '/notifications',

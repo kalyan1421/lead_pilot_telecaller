@@ -3,7 +3,12 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/api/api_config.dart';
+import '../core/api/api_endpoints.dart';
+import '../core/api/http_api_client.dart' show SessionRenewal;
 
 import 'local_database.dart';
 
@@ -49,6 +54,12 @@ class SessionController extends Notifier<Session> {
   static const _storage = FlutterSecureStorage();
   static const _tokenKey = 'leadpilot_token';
   static const _userKey = 'leadpilot_user';
+  static const _refreshKey = 'leadpilot_refresh_token';
+
+  /// Overridden in tests.
+  static http.Client Function() httpClient = http.Client.new;
+
+  Future<SessionRenewal>? _renewing;
 
   @override
   Session build() {
@@ -85,11 +96,57 @@ class SessionController extends Notifier<Session> {
   Future<void> setSession({
     required String token,
     required Map<String, dynamic> user,
+    String? refreshToken,
   }) async {
+    if (refreshToken != null) {
+      await _storage.write(key: _refreshKey, value: refreshToken);
+    }
     await _storage.write(key: _tokenKey, value: token);
     await _storage.write(key: _userKey, value: jsonEncode(user));
     state = _sessionFrom(token, user);
     unawaited(PushNotificationService.instance.registerTokenIfNeeded(token));
+  }
+
+  /// Trade the refresh token for a new session after [staleToken] expired.
+  ///
+  /// One renewal at a time, shared by every request that failed together: the
+  /// server treats a refresh token presented twice as stolen and signs the
+  /// whole login out.
+  Future<SessionRenewal> renew(String staleToken) {
+    final current = state.token;
+    if (current != null && current != staleToken) {
+      return Future.value(SessionRenewal.renewed); // already renewed
+    }
+    return _renewing ??= _renew().whenComplete(() => _renewing = null);
+  }
+
+  Future<SessionRenewal> _renew() async {
+    final client = httpClient();
+    try {
+      final refresh = await _storage.read(key: _refreshKey);
+      if (refresh == null) return SessionRenewal.rejected;
+      final response = await client
+          .post(
+            ApiConfig.uri(ApiEndpoints.refreshSession),
+            headers: ApiConfig.defaultHeaders,
+            body: jsonEncode({'refresh_token': refresh}),
+          )
+          .timeout(ApiConfig.timeout);
+      if (response.statusCode == 401) return SessionRenewal.rejected;
+      if (response.statusCode != 200) return SessionRenewal.unavailable;
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      if (state.token == null) return SessionRenewal.rejected; // logged out
+      await setSession(
+        token: body['access_token'] as String,
+        user: body['user'] as Map<String, dynamic>,
+        refreshToken: body['refresh_token'] as String?,
+      );
+      return SessionRenewal.renewed;
+    } catch (_) {
+      return SessionRenewal.unavailable;
+    } finally {
+      client.close();
+    }
   }
 
   /// Clears the JWT/user secret from secure storage *and* every locally
@@ -100,8 +157,12 @@ class SessionController extends Notifier<Session> {
   /// `ref.invalidate` the corresponding Riverpod providers so their
   /// in-memory state (already read from the now-cleared prefs) drops too.
   Future<void> logout() async {
+    unawaited(
+      _endOnServer(state.token, await _storage.read(key: _refreshKey)),
+    );
     await _storage.delete(key: _tokenKey);
     await _storage.delete(key: _userKey);
+    await _storage.delete(key: _refreshKey);
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
     // The call log and the call transcripts moved out of SharedPreferences
@@ -114,6 +175,29 @@ class SessionController extends Notifier<Session> {
       await AppDatabase.instance.clearAll();
     } catch (_) {}
     state = Session.empty;
+  }
+
+  /// Best effort: signing out must work with no signal, and the tokens are
+  /// gone from this phone either way.
+  Future<void> _endOnServer(String? token, String? refresh) async {
+    if (token == null || refresh == null) return;
+    final client = httpClient();
+    try {
+      await client
+          .post(
+            ApiConfig.uri(ApiEndpoints.endSession),
+            headers: {
+              ...ApiConfig.defaultHeaders,
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({'refresh_token': refresh}),
+          )
+          .timeout(ApiConfig.timeout);
+    } catch (_) {
+      // The tokens expire on their own.
+    } finally {
+      client.close();
+    }
   }
 
   /// Called after a successful `POST /api/auth/change-password` so the

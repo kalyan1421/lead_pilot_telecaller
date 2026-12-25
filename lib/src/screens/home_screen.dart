@@ -8,16 +8,15 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart'
 
 import '../models/lead.dart';
 import '../screens/add_outbound_lead_screen.dart';
-import '../services/call_actions.dart';
 import '../services/local_call_store.dart';
 import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
 import '../widgets/leadpilot_widgets.dart';
-import '../widgets/recording_required_dialog.dart';
 import '../widgets/schedule_call_sheet.dart';
 import '../widgets/shimmer.dart';
+import '../widgets/start_lead_call.dart';
 
 /// Whether the lead list should stay behind a check-in prompt.
 ///
@@ -126,7 +125,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                   Expanded(
                     child: needsCheckIn
-                        ? const _CheckInGate()
+                        ? const CheckInGate()
                         : _buildScrollBody(context, filtered, loading),
                   ),
                 ],
@@ -714,8 +713,8 @@ class _StatTile extends StatelessWidget {
 /// as if nobody worked. Putting the check-in in front of the leads makes
 /// starting the day the first thing that happens, without hiding the rest of
 /// the app: Calls, Follow-ups and Profile are all still reachable.
-class _CheckInGate extends ConsumerWidget {
-  const _CheckInGate();
+class CheckInGate extends ConsumerWidget {
+  const CheckInGate({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -915,6 +914,14 @@ class _LeadTile extends ConsumerWidget {
                           spacing: 5,
                           runSpacing: 4,
                           children: [
+                            if (lead.dnd)
+                              const LpMiniPill(
+                                label: 'Do not call',
+                                icon: Icons.do_not_disturb_on_outlined,
+                                foreground: AppColors.alizarin,
+                                background: AppColors.redSurface,
+                                border: AppColors.redBorder,
+                              ),
                             if (lead.intent.isNotEmpty)
                               LpMiniPill(
                                 label: lead.intent,
@@ -969,7 +976,9 @@ class _LeadTile extends ConsumerWidget {
                           width: 40,
                           height: 40,
                           decoration: BoxDecoration(
-                            color: AppColors.blueRibbon,
+                            color: lead.dnd
+                                ? AppColors.tide
+                                : AppColors.blueRibbon,
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
@@ -1025,46 +1034,7 @@ class _LeadTile extends ConsumerWidget {
   }
 
   Future<void> _startQuickCall(BuildContext context, WidgetRef ref) async {
-    // A call this phone cannot record produces no transcript, score or lead
-    // memory — so it is stopped here, with the fix offered in the dialog.
-    if (!await ensureCallCanBeRecorded(context)) return;
-    if (!context.mounted) return;
-
-    final lastCall = lead.history.isNotEmpty ? lead.history.first : null;
-    final result = await startCallWithNotesBubble(
-      leadId: lead.id,
-      leadName: lead.name,
-      phoneNumber: lead.phone,
-      leadScore: lead.score,
-      temperature: lead.temperature.value,
-      intent: lead.intent,
-      scriptOpeningLine: lead.script.openingLine,
-      memoryFacts: lead.memory.take(4).map((m) => m.text).toList(),
-      lastCallTs: lastCall?.calledAt?.toIso8601String() ?? '',
-      lastCallScore: lastCall?.score ?? 0,
-      lastCallSummary: lastCall?.title ?? '',
-    );
-    if (!context.mounted) return;
-
-    if (!result.overlayPermissionGranted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Allow display over other apps, then tap quick call again.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    if (!result.launched) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No calling app available on this device.'),
-        ),
-      );
-      return;
-    }
+    if (!await startLeadCall(context, ref, lead) || !context.mounted) return;
 
     // Land on the post-call screen (same as the pre-call "Start Call" flow) so
     // the recording is captured and the call is logged from real evidence —

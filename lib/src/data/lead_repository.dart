@@ -9,6 +9,7 @@ import '../core/api/api_client.dart';
 import '../core/api/api_config.dart';
 import '../core/api/api_endpoints.dart';
 import '../core/api/api_exception.dart';
+import '../core/api/http_api_client.dart' show SessionRenewal;
 import '../models/lead.dart';
 
 /// Talks to the FastAPI "AI layer" backend (`voicesummary-main`) and maps its
@@ -18,8 +19,12 @@ import '../models/lead.dart';
 /// from the call_id (the dataset has no phone field). In this app a [Lead.id]
 /// IS that contact_key, so detail / memory lookups round-trip cleanly.
 class LeadRepository {
-  const LeadRepository(this._client, {String? Function()? getToken})
-    : _getToken = getToken;
+  const LeadRepository(
+    this._client, {
+    String? Function()? getToken,
+    Future<SessionRenewal> Function(String staleToken)? renewSession,
+  }) : _getToken = getToken,
+       _renewSession = renewSession;
 
   final ApiClient _client;
 
@@ -30,6 +35,9 @@ class LeadRepository {
   /// stamp org_id/telecaller_id on the created call and it never shows up in
   /// this telecaller's `/api/inbox` (which is org-scoped).
   final String? Function()? _getToken;
+
+  /// Same renewal the JSON client uses, for the upload that bypasses it.
+  final Future<SessionRenewal> Function(String staleToken)? _renewSession;
 
   // ── Inbox ──────────────────────────────────────────────────────────────
 
@@ -337,6 +345,35 @@ class LeadRepository {
     // indistinguishable from a legacy client in analytics.
     String? captureSource = 'manual_upload',
   }) async {
+    Future<String> send() => _upload(
+      audio,
+      name: name,
+      phone: phone,
+      source: source,
+      callDate: callDate,
+      contactKey: contactKey,
+      captureSource: captureSource,
+    );
+    final token = _getToken?.call();
+    try {
+      return await send();
+    } on ApiException catch (e) {
+      final renew = _renewSession;
+      if (e.statusCode != 401 || token == null || renew == null) rethrow;
+      if (await renew(token) != SessionRenewal.renewed) rethrow;
+      return send();
+    }
+  }
+
+  Future<String> _upload(
+    File audio, {
+    String? name,
+    String? phone,
+    String? source,
+    DateTime? callDate,
+    String? contactKey,
+    String? captureSource,
+  }) async {
     final uri = ApiConfig.uri(ApiEndpoints.uploadRecording);
     final request = http.MultipartRequest('POST', uri)
       ..files.add(
@@ -488,6 +525,8 @@ class LeadRepository {
       propertyInterest: null,
       isClient: j['is_client'] == true,
       clientSince: _parseTs(j['client_since']),
+      rowId: j['lead_id'] as String?,
+      dnd: j['dnd'] == true,
     );
   }
 
@@ -597,6 +636,14 @@ class LeadRepository {
       ),
       isClient: j['is_client'] == true,
       clientSince: _parseTs(j['client_since']),
+      rowId: j['lead_id'] as String?,
+      dnd: j['dnd'] == true,
+      activity: [
+        for (final a in _maps(j['activity'])) LeadActivity.fromJson(a),
+      ],
+      enquiries: [
+        for (final e in _maps(j['enquiries'])) LeadEnquiry.fromJson(e),
+      ],
       latestCall: j['latest_call'] is Map<String, dynamic>
           ? LatestCall.fromJson(j['latest_call'] as Map<String, dynamic>)
           : null,
@@ -640,6 +687,9 @@ class LeadRepository {
     if (diff.inDays == 1) return '1 day ago';
     return '${diff.inDays} days ago';
   }
+
+  static Iterable<Map<String, dynamic>> _maps(Object? raw) =>
+      raw is List ? raw.whereType<Map<String, dynamic>>() : const [];
 
   static String _callTitle(Map<String, dynamic> c) {
     final verdict = c['lead_verdict'];

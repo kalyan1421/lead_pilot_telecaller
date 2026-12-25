@@ -12,6 +12,7 @@ import '../services/local_call_store.dart';
 import '../services/session_store.dart';
 import '../services/user_profile_store.dart';
 import '../state/providers.dart';
+import '../state/workflow.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
@@ -235,6 +236,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         iconColor: AppColors.alizarin,
                         labelColor: AppColors.alizarin,
                         onTap: () async {
+                          // Logging out wipes this phone, so give unsent
+                          // call outcomes one last chance to leave it.
+                          await ref
+                              .read(callOutcomeProvider)
+                              .flush()
+                              .timeout(const Duration(seconds: 5))
+                              .catchError((_) {});
                           await ref.read(sessionProvider.notifier).logout();
                           // logout() already wiped SharedPreferences, but these
                           // providers hold that data in memory too — without

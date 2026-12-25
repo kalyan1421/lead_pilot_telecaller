@@ -44,6 +44,7 @@ final apiClientProvider = Provider<ApiClient>((ref) {
     onConnectivityIssue: () =>
         ref.read(serverReachableProvider.notifier).markUnreachable(),
     onUnauthorized: () => _forceLogout(ref, guard),
+    renewSession: (stale) => ref.read(sessionProvider.notifier).renew(stale),
   );
 });
 
@@ -174,6 +175,7 @@ final leadRepositoryProvider = Provider<LeadRepository>(
   (ref) => LeadRepository(
     ref.watch(apiClientProvider),
     getToken: () => ref.read(sessionProvider).token,
+    renewSession: (stale) => ref.read(sessionProvider.notifier).renew(stale),
   ),
 );
 
@@ -322,9 +324,12 @@ class LeadsController extends Notifier<List<Lead>> {
       final result = await ref
           .read(leadRepositoryProvider)
           .leadDetailWithStage(contactKey);
+      final enriched = _withOverride(result.lead);
       state = [
         for (final lead in state)
-          if (lead.id == contactKey) _withOverride(result.lead) else lead,
+          if (lead.id == contactKey) enriched else lead,
+        // Reached from the queue or a notification before the inbox refreshed.
+        if (!state.any((lead) => lead.id == contactKey)) enriched,
       ];
       // Persist this lead's confirmed backend call history into the local call
       // log so those calls survive a restart and show in My Calls without the
@@ -455,8 +460,14 @@ List<FollowUpTask> reconcileFollowUps(
     final done =
         t.status == FollowUpStatus.done || r.status == FollowUpStatus.done;
     final scheduledAt = r.scheduledAt ?? t.scheduledAt;
+    // A task made elsewhere may have been saved before the inbox had loaded,
+    // so its name could not be looked up then.
+    final lead = t.id.startsWith('srv_') ? leadsById[t.leadId] : null;
     result.add(
       t.copyWith(
+        leadName: lead?.name,
+        phone: lead?.phone,
+        leadId: lead?.id,
         status: done ? FollowUpStatus.done : r.status,
         scheduledAt: scheduledAt,
         dueToday: done ? false : _followUpIsToday(scheduledAt),
@@ -471,8 +482,9 @@ List<FollowUpTask> reconcileFollowUps(
     final done = r.status == FollowUpStatus.done;
     result.add(
       r.copyWith(
-        leadName: lead?.name ?? r.leadName,
+        leadName: lead?.name ?? 'Lead',
         phone: lead?.phone ?? r.phone,
+        leadId: lead?.id ?? r.leadId,
         dueToday: done ? false : _followUpIsToday(r.scheduledAt),
       ),
     );
@@ -507,11 +519,13 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
   }
 
   Future<void> _load() async {
+    final ref = this.ref; // replaced when a logout rebuilds this provider
+    if (!ref.mounted) return;
     final generation = ++_loadGeneration;
     ref.read(followUpsLoadingProvider.notifier).set(true);
     try {
       final local = await ref.read(localFollowUpStoreProvider).loadAll();
-      if (generation != _loadGeneration) {
+      if (generation != _loadGeneration || !ref.mounted) {
         return; // superseded — drop this result
       }
       state = local;
@@ -529,8 +543,14 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         final remote = await ref
             .read(followUpRepositoryProvider)
             .list(includeCompleted: true);
-        if (generation != _loadGeneration) return;
-        final leadsById = {for (final l in ref.read(leadsProvider)) l.id: l};
+        if (generation != _loadGeneration || !ref.mounted) return;
+        // The server names a lead by row id, this device by contact_key.
+        final leadsById = {
+          for (final l in ref.read(leadsProvider)) ...{
+            l.id: l,
+            if (l.rowId != null) l.rowId!: l,
+          },
+        };
         final reconciled = reconcileFollowUps(local, remote, leadsById);
         if (generation != _loadGeneration) return;
         state = reconciled;
@@ -541,13 +561,14 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         // creates one locally schedules them. Arm whatever is missing (also
         // recovering alarms an OEM battery manager or a reinstall dropped).
         unawaited(_syncReminders(reconciled));
+        unawaited(_sendUnsynced(reconciled));
       } catch (_) {
         // Offline / backend down — local remains the source of truth.
       }
     } finally {
       // Only the most recent call gets to toggle loading off — a superseded
       // call finishing late shouldn't flip it back after the winner already did.
-      if (generation == _loadGeneration) {
+      if (generation == _loadGeneration && ref.mounted) {
         ref.read(followUpsLoadingProvider.notifier).set(false);
       }
     }
@@ -582,6 +603,7 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
   /// existing fail-soft pattern); the backend sync is best-effort so a
   /// flaky/offline connection never blocks scheduling a follow-up.
   Future<void> schedule(FollowUpTask task) async {
+    _sending.add(task.id);
     await ref.read(localFollowUpStoreProvider).add(task);
     unawaited(_load());
     try {
@@ -599,9 +621,57 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         unawaited(_load());
       }
     } catch (_) {
-      // Fail soft — stays local-only until the next successful sync.
+      // Fail soft — [_sendUnsynced] retries it on the next successful load.
+    } finally {
+      _sending.remove(task.id);
     }
   }
+
+  /// Tasks being created on the server right now, so a load that runs in the
+  /// meantime does not create them a second time.
+  final _sending = <String>{};
+
+  /// Create on the server what was scheduled while offline.
+  Future<void> _sendUnsynced(List<FollowUpTask> tasks) async {
+    final ref = this.ref;
+    // Anything older was never going to be acted on, and would reach the
+    // founder as a pile of missed callbacks.
+    final oldest = DateTime.now().subtract(const Duration(days: 1));
+    final store = ref.read(localFollowUpStoreProvider);
+    final repo = ref.read(followUpRepositoryProvider);
+    var sent = false;
+    for (final candidate in tasks) {
+      if (!_isUnsent(candidate, oldest) || !_sending.add(candidate.id)) {
+        continue;
+      }
+      try {
+        // [tasks] may be older than a send that has just finished.
+        final task = (await store.loadAll())
+            .where((t) => t.id == candidate.id && _isUnsent(t, oldest))
+            .firstOrNull;
+        if (task == null || !ref.mounted) continue;
+        final backendId = await repo.create(
+          leadId: task.leadId,
+          note: task.taskText,
+          dueAt: task.scheduledAt!,
+        );
+        if (backendId.isEmpty) continue;
+        await store.update(task.copyWith(backendId: backendId));
+        sent = true;
+      } catch (_) {
+        // Still offline, or the lead is gone. Kept on this phone.
+      } finally {
+        _sending.remove(candidate.id);
+      }
+    }
+    if (sent) unawaited(_load());
+  }
+
+  static bool _isUnsent(FollowUpTask t, DateTime oldest) =>
+      t.backendId == null &&
+      t.leadId != null &&
+      t.status != FollowUpStatus.done &&
+      t.scheduledAt?.isAfter(oldest) == true;
 
   Future<void> markDone(String id) async {
     final backendId = _backendIdFor(id);
@@ -946,7 +1016,7 @@ final selectedLeadProvider = Provider<Lead>((ref) {
   final leads = ref.watch(leadsProvider);
   final id = ref.watch(selectedLeadIdProvider);
   if (leads.isEmpty) return Lead.empty();
-  return leads.firstWhere((lead) => lead.id == id, orElse: () => leads.first);
+  return leads.firstWhere((lead) => lead.id == id, orElse: Lead.empty);
 });
 
 final checklistProvider =

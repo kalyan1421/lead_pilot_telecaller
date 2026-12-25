@@ -104,6 +104,25 @@ class ApiEndpoints {
   // snapshot from login and goes stale the moment it's edited.
   static const String me = '/api/auth/me';
 
+  // Trades the refresh token from login for a new session.
+  static const String refreshSession = '/api/auth/refresh';
+  static const String endSession = '/api/auth/logout';
+
+  // The calling workflow: queue, sharing, visits, do-not-call
+  static const String queue = '/api/telecaller/queue';
+  static const String whatsappTemplates = '/api/whatsapp-templates';
+  static String templatePreview(String id) =>
+      '/api/whatsapp-templates/$id/preview';
+  static String templateShare(String id) => '/api/whatsapp-templates/$id/share';
+  static const String files = '/api/files';
+  static String fileShares(String leadRowId) =>
+      '/api/leads/$leadRowId/file-shares';
+  static const String appointments = '/api/appointments';
+  static String bookAppointment(String leadRowId) =>
+      '/api/leads/$leadRowId/appointments';
+  static String visitStatus(String visitId) => '/api/visits/$visitId/status';
+  static String doNotCall(String leadId) => '/api/dnd/lead/$leadId';
+
   // FCM device token registration (push_notification_service.dart) — so
   // push_notifications.py on the backend has somewhere to send to.
   static const String fcmToken = '/api/auth/fcm-token';

@@ -1022,11 +1022,9 @@ class LpTextField extends StatelessWidget {
   }
 }
 
-/// India-only phone input: fixed "+91" prefix, digits-only, capped at 10
-/// digits (a mobile number without the country code). [controller] holds
-/// ONLY the local digits — compose the country code back on save via
-/// `'+91${controller.text}'` (see [localPhoneDigits] for the reverse: pulling
-/// just the local digits back out of an existing stored value).
+/// Phone input. Ten digits are an Indian number and get "+91"; a number typed
+/// or stored with another country code starts with "+" and is kept as it is.
+/// Fill [controller] with [editablePhone] and save with [composePhone].
 class LpPhoneField extends StatelessWidget {
   const LpPhoneField({
     super.key,
@@ -1047,8 +1045,22 @@ class LpPhoneField extends StatelessWidget {
       autofocus: autofocus,
       keyboardType: TextInputType.phone,
       inputFormatters: [
-        FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(10),
+        TextInputFormatter.withFunction((_, next) {
+          final text = next.text.trim();
+          final digits = text.replaceAll(RegExp(r'[^0-9]'), '');
+          final abroad = text.startsWith('+');
+          final kept = digits.substring(
+            0,
+            math.min(digits.length, abroad ? 15 : 10),
+          );
+          final value = abroad ? '+$kept' : kept;
+          return value == next.text
+              ? next
+              : TextEditingValue(
+                  text: value,
+                  selection: TextSelection.collapsed(offset: value.length),
+                );
+        }),
       ],
       style: AppText.body14.copyWith(fontSize: 15, color: AppColors.zeus),
       decoration: InputDecoration(
@@ -1063,12 +1075,15 @@ class LpPhoneField extends StatelessWidget {
           padding: const EdgeInsets.only(left: 15, right: 8),
           child: Center(
             widthFactor: 1,
-            child: Text(
-              '+91',
-              style: AppText.body14.copyWith(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AppColors.merlin,
+            child: ValueListenableBuilder(
+              valueListenable: controller,
+              builder: (_, value, _) => Text(
+                value.text.startsWith('+') ? '' : '+91',
+                style: AppText.body14.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.merlin,
+                ),
               ),
             ),
           ),
@@ -1091,13 +1106,26 @@ class LpPhoneField extends StatelessWidget {
   }
 }
 
-/// Strips any country code / non-digit characters from a stored phone value,
-/// returning just the last 10 digits — the editable local number for
-/// [LpPhoneField]. E.g. "+919876543210" / "919876543210" / "9876543210" all
-/// become "9876543210".
-String localPhoneDigits(String raw) {
+/// A stored number as [LpPhoneField] edits it: the ten local digits of an
+/// Indian number, or "+" and every digit of any other. Cutting a foreign
+/// number to its last ten digits used to save it back as a different person's
+/// Indian number.
+String editablePhone(String raw) {
   final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
-  return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  if (digits.length == 12 && digits.startsWith('91')) return digits.substring(2);
+  if (digits.length == 11 && digits.startsWith('0')) return digits.substring(1);
+  return digits.length > 10 ? '+$digits' : digits;
+}
+
+/// The full number to store for what [LpPhoneField] holds.
+String composePhone(String typed) {
+  final text = typed.trim();
+  return text.startsWith('+') ? text : '+91$text';
+}
+
+bool isCompletePhone(String typed) {
+  final text = typed.trim();
+  return text.startsWith('+') ? text.length >= 11 : text.length == 10;
 }
 
 /// Full-page error state with an optional retry action — for a fetch that

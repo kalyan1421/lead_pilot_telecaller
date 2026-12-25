@@ -39,6 +39,23 @@ class PushNotificationService {
   String? _jwt;
   bool _ready = false;
 
+  final _arrived = StreamController<void>.broadcast();
+  final _tapped = StreamController<Map<String, dynamic>>.broadcast();
+  Map<String, dynamic>? _launchedFrom;
+
+  /// A push came in while the app was open: what it is about has changed.
+  Stream<void> get arrived => _arrived.stream;
+
+  /// The data of each notification the telecaller taps.
+  Stream<Map<String, dynamic>> get tapped => _tapped.stream;
+
+  /// The notification that started the app, once.
+  Map<String, dynamic>? takeLaunchMessage() {
+    final data = _launchedFrom;
+    _launchedFrom = null;
+    return data;
+  }
+
   Future<void> init() async {
     try {
       final messaging = FirebaseMessaging.instance;
@@ -49,6 +66,7 @@ class PushNotificationService {
       // get shown by the OS automatically (unlike background/terminated) —
       // the app has to render it itself.
       FirebaseMessaging.onMessage.listen((message) {
+        _arrived.add(null);
         final notification = message.notification;
         if (notification == null) return;
         NotificationService.instance.showNow(
@@ -59,6 +77,9 @@ class PushNotificationService {
           body: notification.body ?? '',
         );
       });
+
+      FirebaseMessaging.onMessageOpenedApp.listen((m) => _tapped.add(m.data));
+      _launchedFrom = (await messaging.getInitialMessage())?.data;
 
       // The token can rotate at any time (app reinstall, token expiry,
       // etc.) — re-register whenever it does, but only while logged in.
