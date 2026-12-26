@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/material.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
@@ -67,6 +68,8 @@ class NotificationService {
     required String body,
     required DateTime scheduledAt,
   }) async {
+    // The time is kept with the alarm, so a moved follow-up can be told apart.
+    final payload = scheduledAt.toUtc().toIso8601String();
     if (!_ready || scheduledAt.isBefore(DateTime.now())) return;
 
     final zonedTime = tz.TZDateTime.from(scheduledAt, tz.local);
@@ -91,6 +94,7 @@ class NotificationService {
           presentSound: true,
         ),
       ),
+      payload: payload,
       androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
       uiLocalNotificationDateInterpretation:
           UILocalNotificationDateInterpretation.absoluteTime,
@@ -124,9 +128,10 @@ class NotificationService {
   /// Re-arms reminders for follow-ups this device has no alarms for — ones
   /// created on another device or in the founder's web portal and pulled in by
   /// a sync, and ones whose alarms the OS dropped (app reinstall, some OEM
-  /// battery managers). Only schedules what is actually missing, read from the
-  /// plugin's own pending list, so a routine refresh doesn't re-register every
-  /// alarm on every load.
+  /// battery managers). Only touches what is wrong, read from the plugin's own
+  /// pending list, so a routine refresh doesn't re-register every alarm on
+  /// every load. Alarms for a follow-up that was moved, or that is no longer in
+  /// [tasks] (the outcome was corrected, or the founder removed it), go.
   ///
   /// [horizon] bounds how far ahead to arm: exact alarms are a finite OS
   /// resource, and a reminder months away is better re-armed by a later sync
@@ -136,16 +141,23 @@ class NotificationService {
     DateTime? now,
     Duration horizon = const Duration(days: 30),
   }) async {
-    if (!_ready || tasks.isEmpty) return;
+    if (!_ready) return;
     final at = now ?? DateTime.now();
     final cutoff = at.add(horizon);
 
-    final Set<int> alreadyPending;
+    final Map<int, String?> pending;
     try {
-      final pending = await _plugin.pendingNotificationRequests();
-      alreadyPending = {for (final p in pending) p.id};
+      pending = {
+        for (final p in await _plugin.pendingNotificationRequests())
+          p.id: p.payload,
+      };
     } catch (_) {
       return; // Can't tell what's armed; re-arming blindly would duplicate.
+    }
+
+    for (final id in staleReminders(tasks, pending)) {
+      pending.remove(id);
+      await _plugin.cancel(id);
     }
 
     for (final task in tasks) {
@@ -154,7 +166,7 @@ class NotificationService {
         final fireAt = reminder.fireTimeFor(task.scheduledAt);
         if (!fireAt.isAfter(at)) continue;
         final id = notifIdFor(task.taskId, reminder);
-        if (alreadyPending.contains(id)) continue;
+        if (pending.containsKey(id)) continue;
         await scheduleFollowUp(
           notifId: id,
           title: 'Follow-up: ${task.leadName}',
@@ -163,6 +175,32 @@ class NotificationService {
         );
       }
     }
+  }
+
+  /// The alarms in [pending] (id to the time it was set for) that none of
+  /// [tasks] still wants at that time.
+  @visibleForTesting
+  static Set<int> staleReminders(
+    List<FollowUpReminderRequest> tasks,
+    Map<int, String?> pending,
+  ) {
+    final wanted = {
+      for (final task in tasks)
+        for (final reminder in FollowUpReminder.values)
+          notifIdFor(task.taskId, reminder): reminder
+              .fireTimeFor(task.scheduledAt)
+              .toUtc()
+              .toIso8601String(),
+    };
+    return {
+      for (final MapEntry(key: id, value: at) in pending.entries)
+        if (at == null || wanted[id] != at) id,
+    };
+  }
+
+  /// Signing out: nothing about this telecaller's leads may appear again.
+  Future<void> cancelAll() async {
+    if (_ready) await _plugin.cancelAll();
   }
 
   /// Cancels every reminder belonging to one follow-up. Call this rather than

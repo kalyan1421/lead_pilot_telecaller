@@ -11,6 +11,7 @@ import '../models/lead.dart';
 import '../models/workflow.dart';
 import '../services/native_call_log_service.dart';
 import '../services/session_store.dart';
+import '../services/unsent_work.dart';
 import 'providers.dart';
 
 final workflowRepositoryProvider = Provider<WorkflowRepository>(
@@ -93,7 +94,7 @@ class QueueController extends AsyncNotifier<QueueSnapshot> {
 
 /// Outcomes not yet accepted by the server, kept across restarts.
 class OutcomeStore {
-  static const _key = 'pending_call_outcomes_v1';
+  static const _key = UnsentWork.outcomesKey;
 
   Future<List<PendingOutcome>> all() async {
     final raw = (await SharedPreferences.getInstance()).getString(_key);
@@ -144,6 +145,9 @@ class CallOutcomeService {
   Future<void> record(PendingOutcome outcome) async {
     await _ref.read(outcomeStoreProvider).put(outcome);
     _ref.read(queueProvider.notifier).remove(outcome.leadId);
+    if (outcome.followUpAt != null) {
+      unawaited(_ref.read(followUpsProvider.notifier).syncReminders());
+    }
     unawaited(flush());
   }
 

@@ -18,6 +18,7 @@ import '../data/org_profile_repository.dart';
 import '../models/attendance_record.dart';
 import '../models/lead.dart';
 import '../services/auto_capture_settings.dart';
+import '../services/lead_call_matcher.dart';
 import '../services/local_call_store.dart';
 import '../services/local_follow_up_store.dart';
 import '../services/local_lead_override_store.dart';
@@ -26,6 +27,7 @@ import '../services/notification_service.dart';
 import '../services/session_store.dart';
 import '../services/user_profile_store.dart';
 import 'call_capture.dart';
+import 'workflow.dart';
 
 // ─── Backend wiring ───────────────────────────────────────────────────────────
 
@@ -130,6 +132,8 @@ class ServerReachabilityController extends Notifier<bool> {
   void _refreshAfterReconnect() {
     unawaited(ref.read(leadsProvider.notifier).refresh());
     unawaited(ref.read(followUpsProvider.notifier).refresh());
+    unawaited(ref.read(callOutcomeProvider).flush());
+    unawaited(ref.read(callCaptureProvider.notifier).drainOutbox());
   }
 
   /// Called by [HttpApiClient] on a network-layer failure (timeout, socket
@@ -578,8 +582,21 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
   /// that doesn't already have them. Fail-soft: reminders are a convenience,
   /// and the list itself must render regardless.
   Future<void> _syncReminders(List<FollowUpTask> tasks) async {
+    final ref = this.ref;
     try {
+      // A callback promised with no signal has no task yet, but must still ring.
+      final waiting = await ref.read(outcomeStoreProvider).all();
+      if (!ref.mounted) return;
+      final leads = {for (final l in ref.read(leadsProvider)) l.id: l.name};
       await NotificationService.instance.syncFollowUpReminders([
+        for (final o in waiting)
+          if (o.followUpAt != null)
+            FollowUpReminderRequest(
+              taskId: o.id,
+              leadName: leads[o.leadId] ?? 'Lead',
+              taskText: 'Call back',
+              scheduledAt: o.followUpAt!,
+            ),
         for (final t in tasks)
           if (t.status != FollowUpStatus.done && t.scheduledAt != null)
             FollowUpReminderRequest(
@@ -593,6 +610,10 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
       // Reminders are best-effort — never let this break the follow-up list.
     }
   }
+
+  /// Arm the reminder for an outcome that has just been saved.
+  Future<void> syncReminders() async =>
+      _syncReminders(await ref.read(localFollowUpStoreProvider).loadAll());
 
   /// Pull-to-refresh: re-run the local+remote merge so follow-ups created or
   /// synced from another device (same telecaller account) show up here without
@@ -826,6 +847,10 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
   @override
   CallLogSyncState build() {
     Future.microtask(_checkPermission);
+    // Nothing is sent until it is known who the leads are.
+    ref.listen(leadsProvider.select((leads) => leads.isNotEmpty), (_, loaded) {
+      if (loaded) unawaited(sync());
+    });
     return const CallLogSyncState();
   }
 
@@ -847,6 +872,8 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
     return granted;
   }
 
+  /// Every call is listed on this phone, but only calls with a lead are sent to
+  /// the server: the rest are the telecaller's own.
   Future<void> sync() async {
     if (state.syncing || !state.permissionGranted) return;
     state = state.copyWith(syncing: true);
@@ -859,15 +886,22 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
       final entries = await ref
           .read(nativeCallLogServiceProvider)
           .fetchSince(since);
+      final readAt = DateTime.now().millisecondsSinceEpoch;
       if (entries.isNotEmpty) {
         await ref.read(localCallsProvider.notifier).ingest(entries);
+        final leads = ref.read(leadsProvider);
+        // Which calls are with leads is unknown until the list has loaded.
+        if (leads.isEmpty) return;
         try {
-          await ref.read(callLogRepositoryProvider).sync(entries);
+          await ref
+              .read(callLogRepositoryProvider)
+              .sync(callsWithLeads(entries, leads));
         } catch (_) {
-          // Fail-soft — already merged locally; retried on the next sync.
+          return; // Already listed here; sent again on the next sync.
         }
       }
-      await prefs.setInt(_lastSyncKey, DateTime.now().millisecondsSinceEpoch);
+      if (!ref.mounted) return;
+      await prefs.setInt(_lastSyncKey, readAt);
     } finally {
       state = state.copyWith(syncing: false);
     }
@@ -881,6 +915,15 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
     }
   }
 }
+
+/// The calls in [entries] that were to or from one of [leads].
+List<CallLogEntry> callsWithLeads(
+  List<CallLogEntry> entries,
+  List<Lead> leads,
+) => [
+  for (final e in entries)
+    if (LeadCallMatcher.matchInLeads(leads, e.phone) != null) e,
+];
 
 /// Builds persist-able call-log entries from an enriched lead's backend call
 /// history (only calls with a real timestamp).

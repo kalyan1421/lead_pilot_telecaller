@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../core/api/api_config.dart';
 import '../core/api/api_endpoints.dart';
 import '../core/api/api_exception.dart';
+import '../core/api/http_api_client.dart' show SessionRenewal;
 import '../models/call_recording.dart';
 
 /// One diarized speaker turn in a transcript.
@@ -220,8 +221,11 @@ class CallTranscription {
 ///   * poll `GET /api/calls/{id}/processing-status` until `done`/`failed`.
 ///   * `GET /api/calls/{id}/transcript` + `/lead-analysis` → assemble result.
 class TranscriptionService {
-  const TranscriptionService({String? Function()? getToken})
-    : _getToken = getToken;
+  const TranscriptionService({
+    String? Function()? getToken,
+    Future<SessionRenewal> Function(String staleToken)? renewSession,
+  }) : _getToken = getToken,
+       _renewSession = renewSession;
 
   static const Duration _pollInterval = Duration(seconds: 3);
   static const Duration _pollTimeout = Duration(minutes: 5);
@@ -232,6 +236,21 @@ class TranscriptionService {
   /// the created call, so it never shows up in this telecaller's org-scoped
   /// `/api/inbox`, even though transcription + analysis complete fine.
   final String? Function()? _getToken;
+
+  /// Uploads run in the background, often as the first request after a night
+  /// with the app closed, when the last access token has long expired.
+  final Future<SessionRenewal> Function(String staleToken)? _renewSession;
+
+  /// Sends [request], and once more with a new token if the login had expired.
+  Future<http.Response> _authed(
+    Future<http.Response> Function() request,
+  ) async {
+    final token = _getToken?.call();
+    final response = await request();
+    if (response.statusCode != 401 || token == null) return response;
+    final renewal = await _renewSession?.call(token);
+    return renewal == SessionRenewal.renewed ? request() : response;
+  }
 
   Map<String, String> get _authHeaders {
     final token = _getToken?.call();
@@ -290,6 +309,50 @@ class TranscriptionService {
       throw ApiException('Recording file no longer exists: ${recording.path}');
     }
 
+    final response = await _authed(
+      () async => http.Response.fromStream(
+        await _sendUpload(
+          recording: recording,
+          leadId: leadId,
+          name: name,
+          phone: phone,
+          source: source,
+          contactKey: contactKey,
+          captureSource: captureSource,
+        ),
+      ),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(
+        'Could not start transcription (${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
+    }
+
+    try {
+      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+      final callId = decoded['call_id']?.toString();
+      if (callId == null || callId.isEmpty) {
+        throw const ApiException('Backend did not return a call_id.');
+      }
+      return callId;
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException('Unexpected upload response.', cause: e);
+    }
+  }
+
+  /// A multipart request can be sent only once, so each try builds its own.
+  Future<http.StreamedResponse> _sendUpload({
+    required CallRecording recording,
+    required String leadId,
+    String? name,
+    String? phone,
+    String? source,
+    String? contactKey,
+    String? captureSource,
+  }) async {
     final uri = ApiConfig.uri(ApiEndpoints.uploadRecording);
     final token = _getToken?.call();
     final request = http.MultipartRequest('POST', uri)
@@ -319,32 +382,10 @@ class TranscriptionService {
     }
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
 
-    http.StreamedResponse streamed;
     try {
-      streamed = await request.send().timeout(ApiConfig.timeout);
+      return await request.send().timeout(ApiConfig.timeout);
     } catch (e) {
       throw ApiException('Could not reach the backend for upload.', cause: e);
-    }
-
-    final body = await streamed.stream.bytesToString();
-    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      throw ApiException(
-        'Could not start transcription (${streamed.statusCode}).',
-        statusCode: streamed.statusCode,
-      );
-    }
-
-    try {
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
-      final callId = decoded['call_id']?.toString();
-      if (callId == null || callId.isEmpty) {
-        throw const ApiException('Backend did not return a call_id.');
-      }
-      return callId;
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw ApiException('Unexpected upload response.', cause: e);
     }
   }
 
@@ -360,9 +401,9 @@ class TranscriptionService {
 
       http.Response res;
       try {
-        res = await http
-            .get(uri, headers: _authHeaders)
-            .timeout(ApiConfig.timeout);
+        res = await _authed(
+          () => http.get(uri, headers: _authHeaders).timeout(ApiConfig.timeout),
+        );
       } catch (e) {
         if (DateTime.now().isAfter(deadline)) {
           throw ApiException('Transcription timed out.', cause: e);
@@ -460,9 +501,11 @@ class TranscriptionService {
   }
 
   Future<Map<String, dynamic>> _getJson(String path) async {
-    final res = await http
-        .get(ApiConfig.uri(path), headers: _authHeaders)
-        .timeout(ApiConfig.timeout);
+    final res = await _authed(
+      () => http
+          .get(ApiConfig.uri(path), headers: _authHeaders)
+          .timeout(ApiConfig.timeout),
+    );
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw ApiException(
         'GET $path failed (${res.statusCode}).',

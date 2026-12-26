@@ -107,12 +107,31 @@ class PushNotificationService {
     _jwt = jwt;
     final messaging = _messaging;
     if (!_ready || messaging == null) return;
+    // A token fetched while the old one is being deleted would go with it.
+    await _forgetting;
+    if (_jwt != jwt) return;
     try {
       final token = await messaging.getToken();
       if (token != null) await _register(jwt, token);
     } catch (_) {
       // No push this session — the rest of the app works the same either way.
     }
+  }
+
+  Future<void>? _forgetting;
+
+  /// Signing out: this phone's address is given up, so the server can no longer
+  /// deliver the last person's lead names to whoever holds it next. With no
+  /// signal it stays until the next person signs in and takes it over.
+  void forgetToken() {
+    _jwt = null;
+    final messaging = _messaging;
+    if (!_ready || messaging == null) return;
+    _forgetting = messaging
+        .deleteToken()
+        .timeout(const Duration(seconds: 10))
+        .catchError((_) {})
+        .whenComplete(() => _forgetting = null);
   }
 
   Future<void> _register(String jwt, String token) async {

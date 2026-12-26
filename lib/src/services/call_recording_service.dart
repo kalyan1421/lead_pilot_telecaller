@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/call_recording.dart';
 import 'call_actions.dart' as call_actions;
@@ -299,25 +301,39 @@ class CallRecordingService {
   /// filename matches the number.
   ///
   /// Returns `null` if the platform is unsupported or no audio file matches.
+  ///
+  /// [after] and [before] bound the file to one call: a dialer finishes writing
+  /// it when that call ends. [leadId] is who the file is for; one already given
+  /// to another lead is never handed out again.
   Future<CallRecording?> findLatestRecording({
     Duration? within = const Duration(minutes: 30),
     String? phoneHint,
+    DateTime? after,
+    DateTime? before,
+    String? leadId,
   }) async {
     if (!_isAndroid) return null;
 
+    final taken = await RecordingClaims.all();
     final rows = await _allCandidateRows();
     final chosen = selectBestMatch(
-      rows,
+      [
+        for (final row in rows)
+          if (leadId == null || (taken[row['contentUri']] ?? leadId) == leadId)
+            row,
+      ],
       phoneHint: phoneHint,
       within: within,
+      after: after,
+      before: before,
       now: DateTime.now(),
     );
     if (chosen == null) return null;
 
-    final localPath = await call_actions.materializeMediaStoreRecording(
-      chosen['contentUri'] as String,
-    );
+    final uri = chosen['contentUri'] as String;
+    final localPath = await call_actions.materializeMediaStoreRecording(uri);
     if (localPath == null) return null;
+    if (leadId != null) await RecordingClaims.add(uri, leadId);
     try {
       return CallRecording.fromFile(File(localPath));
     } on FileSystemException {
@@ -335,6 +351,8 @@ class CallRecordingService {
     required String? phoneHint,
     required Duration? within,
     required DateTime now,
+    DateTime? after,
+    DateTime? before,
   }) {
     final digits = phoneDigits(phoneHint);
     Map<String, dynamic>? newest;
@@ -353,6 +371,8 @@ class CallRecordingService {
         (row['dateModifiedMs'] as num?)?.toInt() ?? 0,
       );
       if (within != null && now.difference(modified) > within) continue;
+      if (after != null && modified.isBefore(after)) continue;
+      if (before != null && modified.isAfter(before)) continue;
 
       if (newestModified == null || modified.isAfter(newestModified)) {
         newest = row;
@@ -451,5 +471,33 @@ class CallRecordingService {
   static String fileNameDigits(String path) {
     final name = path.split(Platform.pathSeparator).last;
     return name.replaceAll(RegExp(r'\D'), '');
+  }
+}
+
+/// Which lead each recording was attached to, so the next lead called is never
+/// given the previous one's conversation.
+abstract final class RecordingClaims {
+  static const _key = 'recording_claims_v1';
+  static const _limit = 500;
+
+  static Future<Map<String, String>> all() async {
+    final raw = (await SharedPreferences.getInstance()).getString(_key);
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).cast<String, String>();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> add(String contentUri, String leadId) async {
+    final claims = await all()
+      ..remove(contentUri)
+      ..[contentUri] = leadId;
+    final kept = claims.entries.skip(
+      claims.length > _limit ? claims.length - _limit : 0,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_key, jsonEncode(Map.fromEntries(kept)));
   }
 }

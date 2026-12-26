@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api/api_config.dart';
 import '../core/api/api_endpoints.dart';
@@ -13,7 +12,9 @@ import '../core/api/http_api_client.dart' show SessionRenewal;
 import 'call_actions.dart' show saveCallerDirectory, stopCallDetection;
 import 'local_database.dart';
 
+import 'notification_service.dart';
 import 'push_notification_service.dart';
+import 'unsent_work.dart';
 
 /// The logged-in telecaller's identity + JWT. Models server identity (who is
 /// this, what org, what role) — deliberately separate from
@@ -66,6 +67,9 @@ class SessionController extends Notifier<Session> {
   /// current nor in here belongs to an earlier login on this phone.
   final _replacedTokens = <String>{};
 
+  /// True from the moment signing out starts until it is done.
+  bool _signedOut = false;
+
   @override
   Session build() {
     // Fire-and-forget: expose an explicit restoring state so the app can show
@@ -102,16 +106,28 @@ class SessionController extends Notifier<Session> {
     required String token,
     required Map<String, dynamic> user,
     String? refreshToken,
-  }) {
+  }) async {
+    _signedOut = false;
     _replacedTokens.clear();
-    return _store(token: token, user: user, refreshToken: refreshToken);
+    await UnsentWork.restore(user['id'] as String?);
+    await _store(token: token, user: user, refreshToken: refreshToken);
   }
 
   Future<void> _store({
     required String token,
     required Map<String, dynamic> user,
     String? refreshToken,
-  }) async {
+  }) => _storing = _write(token, user, refreshToken);
+
+  /// The last write of a login. Signing out waits for it, or the end of the
+  /// write would put back what signing out had just deleted.
+  Future<void>? _storing;
+
+  Future<void> _write(
+    String token,
+    Map<String, dynamic> user,
+    String? refreshToken,
+  ) async {
     if (refreshToken != null) {
       await _storage.write(key: _refreshKey, value: refreshToken);
     }
@@ -155,7 +171,9 @@ class SessionController extends Notifier<Session> {
           )
           .timeout(ApiConfig.timeout);
       // Signed out, or someone else signed in, while this was in flight.
-      if (state.token != staleToken) return SessionRenewal.unavailable;
+      if (_signedOut || state.token != staleToken) {
+        return SessionRenewal.unavailable;
+      }
       if (response.statusCode == 401) return SessionRenewal.rejected;
       if (response.statusCode != 200) return SessionRenewal.unavailable;
       final body = jsonDecode(response.body) as Map<String, dynamic>;
@@ -180,16 +198,27 @@ class SessionController extends Notifier<Session> {
   /// next account that logs in on this device. Call sites must also
   /// `ref.invalidate` the corresponding Riverpod providers so their
   /// in-memory state (already read from the now-cleared prefs) drops too.
+  ///
+  /// Work the server has not accepted yet is kept aside for the same person:
+  /// a login can end without them choosing it.
   Future<void> logout() async {
+    _signedOut = true;
+    try {
+      await _storing;
+    } catch (_) {}
     _replacedTokens.clear();
+    final userId = state.userId;
     unawaited(
       _endOnServer(state.token, await _storage.read(key: _refreshKey)),
     );
     await _storage.delete(key: _tokenKey);
     await _storage.delete(key: _userKey);
     await _storage.delete(key: _refreshKey);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await UnsentWork.clearPrefsExceptUnsent(userId);
+    PushNotificationService.instance.forgetToken();
+    try {
+      await NotificationService.instance.cancelAll();
+    } catch (_) {}
     // The call log and the call transcripts moved out of SharedPreferences
     // into SQLite, which `prefs.clear()` does not reach. Without this they
     // would outlive the session that produced them and be visible to the next
@@ -204,6 +233,7 @@ class SessionController extends Notifier<Session> {
     await saveCallerDirectory(null);
     await stopCallDetection();
     state = Session.empty;
+    _signedOut = false;
   }
 
   /// Best effort: signing out must work with no signal, and the tokens are

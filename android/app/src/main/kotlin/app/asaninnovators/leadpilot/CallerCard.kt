@@ -46,6 +46,9 @@ object CallerDirectory {
         false
     }
 
+    /** Caller ID is on and somebody is signed in. */
+    fun isOn(context: Context): Boolean = file(context).exists()
+
     fun find(context: Context, number: String): JSONObject? = try {
         val digits = number.filter(Char::isDigit).takeLast(10)
         val source = file(context)
@@ -75,8 +78,8 @@ class CallerCard(private val context: Context) {
         hide()
         val locked = (context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
         // On a locked phone anyone may be looking: who it is, as the phone
-        // itself shows for a contact, but not what was said.
-        if (locked) lead.remove("line")
+        // itself shows for a contact, and nothing about them.
+        if (locked) lead.keys().asSequence().toList().filter { it != "name" }.forEach(lead::remove)
         val shown = Settings.canDrawOverlays(context) && attach(lead)
         if (!shown || locked) notify(lead)
         // Covers a phone that never reports the end of the ringing.
