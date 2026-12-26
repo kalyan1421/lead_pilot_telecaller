@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -151,5 +152,80 @@ void main() {
     expect(sent!.url.path, '/api/auth/logout');
     expect(jsonDecode(sent!.body), {'refresh_token': 'r1'});
     expect(store, isEmpty);
+  });
+
+  /// Priya signs out and Ravi signs in on the same phone.
+  Future<void> switchAccount(ProviderContainer c) async {
+    final session = c.read(sessionProvider.notifier);
+    await session.logout();
+    await session.setSession(
+      token: 'ravi',
+      user: {'id': 'u2', 'name': 'Ravi'},
+      refreshToken: 'ravi-r',
+    );
+  }
+
+  test('a late 401 is never retried as the next account', () async {
+    var renewals = 0;
+    final c = await signedIn((r) async {
+      if (!r.url.path.endsWith('/logout')) renewals++;
+      return http.Response('', 204);
+    });
+    final answer = Completer<http.Response>();
+    final sent = <String?>[];
+    var loggedOut = false;
+    final client = HttpApiClient(
+      client: MockClient((r) {
+        sent.add(r.headers['Authorization']);
+        return answer.future;
+      }),
+      getToken: () => c.read(sessionProvider).token,
+      onUnauthorized: () => loggedOut = true,
+      renewSession: (t) => c.read(sessionProvider.notifier).renew(t),
+    );
+    final late = expectLater(
+      client.post('/a', body: {'x': 1}),
+      throwsA(isA<ApiException>()),
+    );
+    await pumpEventQueue();
+    await switchAccount(c);
+    answer.complete(http.Response('{}', 401));
+    await late;
+
+    expect(sent, ['Bearer old']);
+    expect(renewals, 0);
+    expect(loggedOut, isFalse);
+    expect(c.read(sessionProvider).token, 'ravi');
+  });
+
+  test('a renewal that lands after an account switch is dropped', () async {
+    for (final reply in [renewed(), http.Response('{}', 401)]) {
+      store.addAll({
+        'leadpilot_token': 'old',
+        'leadpilot_refresh_token': 'r1',
+        'leadpilot_user': jsonEncode(user),
+      });
+      final answer = Completer<http.Response>();
+      final c = await signedIn(
+        (r) async => r.url.path.endsWith('/logout')
+            ? http.Response('', 204)
+            : await answer.future,
+      );
+      final renewal = c.read(sessionProvider.notifier).renew('old');
+      await pumpEventQueue();
+      await switchAccount(c);
+      answer.complete(reply);
+
+      expect(await renewal, SessionRenewal.unavailable);
+      expect(c.read(sessionProvider).token, 'ravi');
+      expect(store['leadpilot_refresh_token'], 'ravi-r');
+    }
+  });
+
+  test('a request that failed before the renewal still retries', () async {
+    final c = await signedIn((_) async => renewed());
+    final session = c.read(sessionProvider.notifier);
+    expect(await session.renew('old'), SessionRenewal.renewed);
+    expect(await session.renew('old'), SessionRenewal.renewed);
   });
 }

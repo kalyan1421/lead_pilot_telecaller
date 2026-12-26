@@ -62,6 +62,10 @@ class SessionController extends Notifier<Session> {
 
   Future<SessionRenewal>? _renewing;
 
+  /// Expired tokens this login has already replaced. A token that is neither
+  /// current nor in here belongs to an earlier login on this phone.
+  final _replacedTokens = <String>{};
+
   @override
   Session build() {
     // Fire-and-forget: expose an explicit restoring state so the app can show
@@ -98,6 +102,15 @@ class SessionController extends Notifier<Session> {
     required String token,
     required Map<String, dynamic> user,
     String? refreshToken,
+  }) {
+    _replacedTokens.clear();
+    return _store(token: token, user: user, refreshToken: refreshToken);
+  }
+
+  Future<void> _store({
+    required String token,
+    required Map<String, dynamic> user,
+    String? refreshToken,
   }) async {
     if (refreshToken != null) {
       await _storage.write(key: _refreshKey, value: refreshToken);
@@ -113,15 +126,23 @@ class SessionController extends Notifier<Session> {
   /// One renewal at a time, shared by every request that failed together: the
   /// server treats a refresh token presented twice as stolen and signs the
   /// whole login out.
+  ///
+  /// A late failure from a login that has since ended is `unavailable`: it
+  /// must not be retried as the next account, nor sign that account out.
   Future<SessionRenewal> renew(String staleToken) {
-    final current = state.token;
-    if (current != null && current != staleToken) {
-      return Future.value(SessionRenewal.renewed); // already renewed
+    if (state.token != staleToken) {
+      return Future.value(
+        state.isLoggedIn && _replacedTokens.contains(staleToken)
+            ? SessionRenewal.renewed
+            : SessionRenewal.unavailable,
+      );
     }
-    return _renewing ??= _renew().whenComplete(() => _renewing = null);
+    return _renewing ??= _renew(
+      staleToken,
+    ).whenComplete(() => _renewing = null);
   }
 
-  Future<SessionRenewal> _renew() async {
+  Future<SessionRenewal> _renew(String staleToken) async {
     final client = httpClient();
     try {
       final refresh = await _storage.read(key: _refreshKey);
@@ -133,11 +154,13 @@ class SessionController extends Notifier<Session> {
             body: jsonEncode({'refresh_token': refresh}),
           )
           .timeout(ApiConfig.timeout);
+      // Signed out, or someone else signed in, while this was in flight.
+      if (state.token != staleToken) return SessionRenewal.unavailable;
       if (response.statusCode == 401) return SessionRenewal.rejected;
       if (response.statusCode != 200) return SessionRenewal.unavailable;
       final body = jsonDecode(response.body) as Map<String, dynamic>;
-      if (state.token == null) return SessionRenewal.rejected; // logged out
-      await setSession(
+      _replacedTokens.add(staleToken);
+      await _store(
         token: body['access_token'] as String,
         user: body['user'] as Map<String, dynamic>,
         refreshToken: body['refresh_token'] as String?,
@@ -158,6 +181,7 @@ class SessionController extends Notifier<Session> {
   /// `ref.invalidate` the corresponding Riverpod providers so their
   /// in-memory state (already read from the now-cleared prefs) drops too.
   Future<void> logout() async {
+    _replacedTokens.clear();
     unawaited(
       _endOnServer(state.token, await _storage.read(key: _refreshKey)),
     );
