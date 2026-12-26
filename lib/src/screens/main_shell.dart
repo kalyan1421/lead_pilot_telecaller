@@ -5,13 +5,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppSpacing;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../services/auto_capture_settings.dart';
+import '../services/caller_id.dart';
 import '../services/call_actions.dart';
 import '../services/call_detection_bridge.dart';
 import '../services/app_permissions.dart';
+import '../services/push_notification_service.dart';
 import '../state/call_capture.dart';
 import '../state/providers.dart';
+import '../state/workflow.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import 'home_screen.dart';
@@ -19,6 +23,7 @@ import 'calls_screen.dart';
 import 'follow_ups_screen.dart';
 import 'permissions_screen.dart';
 import 'profile_screen.dart';
+import 'queue_screen.dart';
 
 /// What the Android back button should do while the tab shell is showing.
 enum BackPressAction { switchToInbox, showExitPrompt, exitApp }
@@ -59,6 +64,7 @@ class _MainShellState extends ConsumerState<MainShell>
 
   static const _screens = [
     HomeScreen(),
+    QueueScreen(),
     CallsScreen(),
     FollowUpsScreen(),
     ProfileScreen(),
@@ -75,11 +81,48 @@ class _MainShellState extends ConsumerState<MainShell>
     // half-granted phone silently loses recordings and reminders. The screen
     // is dismissable, so this can never lock anyone out.
     WidgetsBinding.instance.addPostFrameCallback((_) => _promptForPermissions());
+
+    final push = PushNotificationService.instance;
+    _pushes = [
+      push.arrived.listen((_) => _refreshWork()),
+      push.tapped.listen(_openFromPush),
+    ];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(ref.read(callOutcomeProvider).flush());
+      final launched = push.takeLaunchMessage();
+      if (launched != null) unawaited(_openFromPush(launched));
+    });
+  }
+
+  late final List<StreamSubscription<Object?>> _pushes;
+
+  /// Leads may have been assigned, taken away or have enquired again.
+  Future<void> _refreshWork() async {
+    unawaited(ref.read(queueProvider.notifier).refresh());
+    unawaited(ref.read(callerIdProvider.notifier).sync());
+    await ref.read(leadsProvider.notifier).refresh();
+  }
+
+  /// Open the lead a notification is about. It names the lead by row id, and
+  /// may be about one this phone has not loaded, or no longer has.
+  Future<void> _openFromPush(Map<String, dynamic> data) async {
+    final rowId = data['lead_id'];
+    await _refreshWork();
+    if (!mounted || rowId is! String || rowId.isEmpty) return;
+    for (final lead in ref.read(leadsProvider)) {
+      if (lead.rowId == rowId) {
+        unawaited(context.push('/leads/${lead.id}'));
+        return;
+      }
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    for (final s in _pushes) {
+      s.cancel();
+    }
     super.dispose();
   }
 
@@ -105,6 +148,13 @@ class _MainShellState extends ConsumerState<MainShell>
       // portal while this app was backgrounded. Refresh it so the signed-in
       // headers update without requiring the telecaller to log out or restart.
       ref.invalidate(orgProfileProvider);
+      unawaited(ref.read(callOutcomeProvider).flush());
+      unawaited(ref.read(queueProvider.notifier).refresh());
+      unawaited(ref.read(callerIdProvider.notifier).sync());
+      unawaited(ref.read(callLogSyncProvider.notifier).recheck());
+      // The listener cannot attach until the phone permission is granted, and
+      // granting it brings the app back here. Harmless when already attached.
+      if (ref.read(callListenerNeededProvider)) unawaited(startCallDetection());
     }
   }
 
@@ -139,11 +189,11 @@ class _MainShellState extends ConsumerState<MainShell>
 
   @override
   Widget build(BuildContext context) {
-    // The native detector's lifetime follows the consent toggle. No
+    // The native detector runs while auto-detect or caller ID is on. No
     // fireImmediately needed: the setting always starts false and flips to its
     // stored value once SharedPreferences loads, so an already-enabled setting
     // arrives here as a change on every app start.
-    ref.listen<bool>(autoCaptureEnabledProvider, (previous, next) {
+    ref.listen<bool>(callListenerNeededProvider, (previous, next) {
       if (next) {
         unawaited(startCallDetection());
       } else if (previous == true) {
@@ -191,6 +241,7 @@ class _BottomNav extends StatelessWidget {
 
   static const _items = [
     (icon: Icons.inbox_outlined, label: 'Inbox'),
+    (icon: Icons.format_list_numbered, label: 'Queue'),
     (icon: Icons.call_outlined, label: 'Calls'),
     (icon: Icons.bookmark_border_outlined, label: 'Follow-ups'),
     (icon: Icons.person_outline, label: 'Profile'),

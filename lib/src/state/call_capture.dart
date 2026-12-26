@@ -1,8 +1,10 @@
-import 'dart:async' show unawaited;
-import 'dart:io' show File;
+import 'dart:async' show TimeoutException, unawaited;
+import 'dart:io' show File, SocketException;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
+import '../core/api/api_exception.dart';
 import '../models/call_recording.dart';
 import '../models/lead.dart';
 import '../services/call_detection_bridge.dart';
@@ -16,6 +18,7 @@ import '../services/local_upload_outbox.dart';
 import '../services/session_store.dart';
 import '../services/transcription_service.dart';
 import 'providers.dart';
+import 'workflow.dart' show dialledAtProvider;
 
 /// Where a given lead's call recording is in the capture → transcribe flow.
 enum CaptureStatus {
@@ -147,7 +150,11 @@ final callRecordingServiceProvider = Provider<CallRecordingService>(
 
 final transcriptionServiceProvider = Provider<TranscriptionService>(
   (ref) =>
-      TranscriptionService(getToken: () => ref.read(sessionProvider).token),
+      TranscriptionService(
+        getToken: () => ref.read(sessionProvider).token,
+        renewSession: (stale) =>
+            ref.read(sessionProvider.notifier).renew(stale),
+      ),
 );
 
 /// Fire-and-forget capture-attempt telemetry (see class doc) — overridable in
@@ -157,6 +164,19 @@ final captureTelemetryServiceProvider = Provider<CaptureTelemetryService>(
   (ref) =>
       CaptureTelemetryService(getToken: () => ref.read(sessionProvider).token),
 );
+
+/// Whether an upload failed for a reason that will pass on its own.
+bool isTemporaryUploadFailure(Object error) {
+  if (error is! ApiException) return false;
+  final code = error.statusCode;
+  if (code == null) {
+    final cause = error.cause;
+    return cause is SocketException ||
+        cause is TimeoutException ||
+        cause is http.ClientException;
+  }
+  return code == 401 || code == 408 || code == 429 || code >= 500;
+}
 
 /// Drives capturing the dialer's recording and turning it into a transcript,
 /// keyed by lead id (mirrors [CallNotesController]'s `Notifier<Map<...>>`).
@@ -216,6 +236,10 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
   /// limit instead, matching findLatestRecording's own documented intent
   /// for "a manual 'pick the latest recording' action".
   ///
+  /// [after] and [before] are when the call this is for started and when its
+  /// file must have been written by. Without them a call dialled from this app
+  /// uses the moment it was dialled.
+  ///
   /// [captureSource] labels how this call reached the app — see
   /// [CaptureSource]. It rides through to the upload so a call the telecaller
   /// never placed from here is distinguishable afterwards.
@@ -223,6 +247,8 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
     String leadId, {
     bool manual = false,
     String captureSource = CaptureSource.appCall,
+    DateTime? after,
+    DateTime? before,
   }) async {
     final service = ref.read(callRecordingServiceProvider);
     final existing = stateFor(leadId);
@@ -314,7 +340,12 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
     try {
       final recording = await service.findLatestRecording(
         phoneHint: phoneHint,
-        within: manual ? null : const Duration(minutes: 30),
+        // A known start is a better bound than an age: it lets a long call in
+        // and keeps the call before it out.
+        within: manual || after != null ? null : const Duration(minutes: 30),
+        after: after ?? ref.read(dialledAtProvider)[leadId],
+        before: before,
+        leadId: leadId,
       );
       if (recording == null) {
         _set(
@@ -408,6 +439,7 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
     await captureLatest(
       leadId,
       captureSource: CaptureSource.autoDetectedRealtime,
+      after: call.endedAt, // the call log's own time, which is the start
     );
   }
 
@@ -483,6 +515,11 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
           leadId,
           manual: true,
           captureSource: CaptureSource.autoDetectedBackfill,
+          after: entry.calledAt,
+          // Talk time excludes the ringing, and some dialers save late.
+          before: entry.calledAt.add(
+            entry.duration + const Duration(minutes: 3),
+          ),
         );
       }
     } finally {
@@ -711,6 +748,9 @@ class CallCaptureController extends Notifier<Map<String, CallCaptureState>> {
           await outbox.remove(entry.path);
           unawaited(ref.read(leadsProvider.notifier).enrich(entry.leadId));
         } catch (e) {
+          // No signal, a busy server or an expired login says nothing about
+          // the recording, so it does not use up one of its attempts.
+          if (isTemporaryUploadFailure(e)) break;
           await outbox.markFailure(entry.path, '$e');
         }
       }

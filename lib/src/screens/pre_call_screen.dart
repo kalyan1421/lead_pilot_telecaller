@@ -5,12 +5,12 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart';
 
 import '../models/lead.dart';
 import '../routing/back_navigation.dart';
-import '../services/call_actions.dart';
 import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/leadpilot_widgets.dart';
-import '../widgets/recording_required_dialog.dart';
+import '../widgets/start_lead_call.dart';
+import '../widgets/lead_actions.dart';
 import 'lead_detail_screen.dart';
 
 class PreCallScreen extends ConsumerStatefulWidget {
@@ -57,7 +57,7 @@ class _PreCallScreenState extends ConsumerState<PreCallScreen> {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == widget.leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
 
     final briefReady =
@@ -67,6 +67,9 @@ class _PreCallScreenState extends ConsumerState<PreCallScreen> {
         lead.checklist.isNotEmpty ||
         lead.memory.isNotEmpty;
 
+    if (lead.id.isEmpty) {
+      return LeadNotLoaded(loading: _loading, onRetry: _ensureBrief);
+    }
     return BackOrFallback(
       // Reached via `context.go(...)` from Post-Call's "Call Again" and "Call
       // {name} again" actions, which — like the native call-overlay's
@@ -79,63 +82,15 @@ class _PreCallScreenState extends ConsumerState<PreCallScreen> {
         subtitle: lead.name,
         onBack: () => goBackOr(context, '/leads/${lead.id}'),
         bottom: BottomActionBar(
-          caption: 'Call will be recorded with IVR consent in Telugu',
+          caption: 'Tell the lead if your phone records the call',
           children: [
             Expanded(
               child: PrimaryButton(
                 label: 'Start Call',
                 icon: Icons.phone_outlined,
-                onTap: () async {
-                  // Same gate as the Inbox quick-call: no recording, no call.
-                  if (!await ensureCallCanBeRecorded(context)) return;
+                onTap: lead.dnd ? null : () async {
+                  if (!await startLeadCall(context, ref, lead)) return;
                   if (!context.mounted) return;
-
-                  final lastCall = lead.history.isNotEmpty
-                      ? lead.history.first
-                      : null;
-                  // Feed the overlay the memory facts when we have them, else the
-                  // AI script's key points — so a first-ever call (no memory yet)
-                  // still shows useful org-grounded context in the floating
-                  // bubble instead of the "load context first" empty state.
-                  final overlayFacts = lead.memory.isNotEmpty
-                      ? lead.memory.take(4).map((m) => m.text).toList()
-                      : lead.script.keyPoints.take(4).toList();
-                  final result = await startCallWithNotesBubble(
-                    leadId: lead.id,
-                    leadName: lead.name,
-                    phoneNumber: lead.phone,
-                    leadScore: lead.score,
-                    temperature: lead.temperature.name,
-                    intent: lead.intent,
-                    scriptOpeningLine: lead.script.openingLine,
-                    memoryFacts: overlayFacts,
-                    lastCallTs: lastCall?.calledAt?.toIso8601String() ?? '',
-                    lastCallScore: lastCall?.score ?? 0,
-                    lastCallSummary: lastCall?.title ?? '',
-                  );
-                  if (!context.mounted) return;
-
-                  if (!result.overlayPermissionGranted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Allow display over other apps, then tap Start Call again.',
-                        ),
-                      ),
-                    );
-                    return;
-                  }
-
-                  if (!result.launched) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'No calling app available on this device.',
-                        ),
-                      ),
-                    );
-                    return;
-                  }
 
                   // The call is NOT logged here just because the dialer opened —
                   // it's logged on the post-call screen only once a recording is
@@ -160,6 +115,7 @@ class _PreCallScreenState extends ConsumerState<PreCallScreen> {
             if (_loading && !briefReady) const _BriefLoadingBanner(),
             if (!_loading && !briefReady)
               _BriefUnavailableCard(onRetry: _ensureBrief),
+            if (lead.dnd) ...[const DoNotCallNotice(), const AppGap.md()],
             LeadSummaryCard(lead: lead),
             const AppGap.md(),
             MemoryPanel(lead: lead, compact: true),
@@ -271,7 +227,7 @@ class _OpeningScriptPanel extends ConsumerWidget {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
     final hasContent =
         lead.script.openingLine.isNotEmpty || lead.script.keyPoints.isNotEmpty;
@@ -345,7 +301,7 @@ class _StepsPanel extends ConsumerWidget {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
     return SectionPanel(
       title: 'AI Generated Script',
@@ -420,7 +376,7 @@ class _ObjectionPanel extends ConsumerWidget {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
     // No objections yet (thin/first-call lead) — hide the panel entirely rather
     // than show an empty warning-coloured card.
@@ -510,7 +466,7 @@ class _ChecklistPanel extends ConsumerWidget {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
     final extras = ref.watch(checklistExtrasProvider)[lead.id] ?? const [];
     // Prefer the AI-generated, org-grounded checklist from the pre-call brief.

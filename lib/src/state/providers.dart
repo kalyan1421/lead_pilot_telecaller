@@ -18,6 +18,7 @@ import '../data/org_profile_repository.dart';
 import '../models/attendance_record.dart';
 import '../models/lead.dart';
 import '../services/auto_capture_settings.dart';
+import '../services/lead_call_matcher.dart';
 import '../services/local_call_store.dart';
 import '../services/local_follow_up_store.dart';
 import '../services/local_lead_override_store.dart';
@@ -26,6 +27,7 @@ import '../services/notification_service.dart';
 import '../services/session_store.dart';
 import '../services/user_profile_store.dart';
 import 'call_capture.dart';
+import 'workflow.dart';
 
 // ─── Backend wiring ───────────────────────────────────────────────────────────
 
@@ -44,6 +46,7 @@ final apiClientProvider = Provider<ApiClient>((ref) {
     onConnectivityIssue: () =>
         ref.read(serverReachableProvider.notifier).markUnreachable(),
     onUnauthorized: () => _forceLogout(ref, guard),
+    renewSession: (stale) => ref.read(sessionProvider.notifier).renew(stale),
   );
 });
 
@@ -129,6 +132,8 @@ class ServerReachabilityController extends Notifier<bool> {
   void _refreshAfterReconnect() {
     unawaited(ref.read(leadsProvider.notifier).refresh());
     unawaited(ref.read(followUpsProvider.notifier).refresh());
+    unawaited(ref.read(callOutcomeProvider).flush());
+    unawaited(ref.read(callCaptureProvider.notifier).drainOutbox());
   }
 
   /// Called by [HttpApiClient] on a network-layer failure (timeout, socket
@@ -174,6 +179,7 @@ final leadRepositoryProvider = Provider<LeadRepository>(
   (ref) => LeadRepository(
     ref.watch(apiClientProvider),
     getToken: () => ref.read(sessionProvider).token,
+    renewSession: (stale) => ref.read(sessionProvider.notifier).renew(stale),
   ),
 );
 
@@ -281,19 +287,26 @@ class LeadsController extends Notifier<List<Lead>> {
   Lead _withOverride(Lead lead) => _overrides[lead.id]?.applyTo(lead) ?? lead;
 
   Future<void> _load() async {
+    // Signing out rebuilds this provider and replaces [ref]; a load begun for
+    // the last account must stop there, not fill in the next one's inbox.
+    final ref = this.ref;
     // A force-logout invalidates this provider (see `_forceLogout`), which
     // re-runs `build()` and re-schedules `_load()` here — but the router is
     // about to redirect to `/login` regardless, so fetching (and, on
     // failure, falling back to mock data) would just flash fake leads on
     // whatever screen is still mounted for that one frame.
-    if (!ref.read(sessionProvider).isLoggedIn) return;
+    if (!ref.mounted || !ref.read(sessionProvider).isLoggedIn) return;
     ref.read(leadsLoadingProvider.notifier).set(true);
-    _overrides = await ref.read(localLeadOverrideStoreProvider).loadAll();
+    final overrides = await ref.read(localLeadOverrideStoreProvider).loadAll();
+    if (!ref.mounted) return;
+    _overrides = overrides;
     try {
       final fetched = await ref.read(leadRepositoryProvider).fetchInbox();
+      if (!ref.mounted) return;
       state = [for (final l in fetched) _withOverride(l)];
       ref.read(leadsUsingFallbackProvider.notifier).set(false);
     } catch (_) {
+      if (!ref.mounted) return;
       // Never show mock leads in a real build: a telecaller could call a
       // sample number or log work against a lead that doesn't exist. Keep
       // whatever real leads are already on screen (a failed refresh must not
@@ -306,7 +319,7 @@ class LeadsController extends Notifier<List<Lead>> {
           .read(leadsUsingFallbackProvider.notifier)
           .set(reachable || state.isNotEmpty);
     } finally {
-      ref.read(leadsLoadingProvider.notifier).set(false);
+      if (ref.mounted) ref.read(leadsLoadingProvider.notifier).set(false);
     }
   }
 
@@ -322,9 +335,12 @@ class LeadsController extends Notifier<List<Lead>> {
       final result = await ref
           .read(leadRepositoryProvider)
           .leadDetailWithStage(contactKey);
+      final enriched = _withOverride(result.lead);
       state = [
         for (final lead in state)
-          if (lead.id == contactKey) _withOverride(result.lead) else lead,
+          if (lead.id == contactKey) enriched else lead,
+        // Reached from the queue or a notification before the inbox refreshed.
+        if (!state.any((lead) => lead.id == contactKey)) enriched,
       ];
       // Persist this lead's confirmed backend call history into the local call
       // log so those calls survive a restart and show in My Calls without the
@@ -455,8 +471,14 @@ List<FollowUpTask> reconcileFollowUps(
     final done =
         t.status == FollowUpStatus.done || r.status == FollowUpStatus.done;
     final scheduledAt = r.scheduledAt ?? t.scheduledAt;
+    // A task made elsewhere may have been saved before the inbox had loaded,
+    // so its name could not be looked up then.
+    final lead = t.id.startsWith('srv_') ? leadsById[t.leadId] : null;
     result.add(
       t.copyWith(
+        leadName: lead?.name,
+        phone: lead?.phone,
+        leadId: lead?.id,
         status: done ? FollowUpStatus.done : r.status,
         scheduledAt: scheduledAt,
         dueToday: done ? false : _followUpIsToday(scheduledAt),
@@ -471,8 +493,9 @@ List<FollowUpTask> reconcileFollowUps(
     final done = r.status == FollowUpStatus.done;
     result.add(
       r.copyWith(
-        leadName: lead?.name ?? r.leadName,
+        leadName: lead?.name ?? 'Lead',
         phone: lead?.phone ?? r.phone,
+        leadId: lead?.id ?? r.leadId,
         dueToday: done ? false : _followUpIsToday(r.scheduledAt),
       ),
     );
@@ -503,15 +526,22 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
     // synchronously as its first step, and Riverpod forbids a provider from
     // modifying another provider while it's still inside its own `build()`.
     Future.microtask(_load);
+    // Follow-ups made on the server only name their lead by id; the names come
+    // with the inbox, which may well arrive second.
+    ref.listen(leadsProvider.select((leads) => leads.isNotEmpty), (_, loaded) {
+      if (loaded) unawaited(_load());
+    });
     return const [];
   }
 
   Future<void> _load() async {
+    final ref = this.ref; // replaced when a logout rebuilds this provider
+    if (!ref.mounted) return;
     final generation = ++_loadGeneration;
     ref.read(followUpsLoadingProvider.notifier).set(true);
     try {
       final local = await ref.read(localFollowUpStoreProvider).loadAll();
-      if (generation != _loadGeneration) {
+      if (generation != _loadGeneration || !ref.mounted) {
         return; // superseded — drop this result
       }
       state = local;
@@ -529,8 +559,14 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         final remote = await ref
             .read(followUpRepositoryProvider)
             .list(includeCompleted: true);
-        if (generation != _loadGeneration) return;
-        final leadsById = {for (final l in ref.read(leadsProvider)) l.id: l};
+        if (generation != _loadGeneration || !ref.mounted) return;
+        // The server names a lead by row id, this device by contact_key.
+        final leadsById = {
+          for (final l in ref.read(leadsProvider)) ...{
+            l.id: l,
+            if (l.rowId != null) l.rowId!: l,
+          },
+        };
         final reconciled = reconcileFollowUps(local, remote, leadsById);
         if (generation != _loadGeneration) return;
         state = reconciled;
@@ -541,13 +577,14 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         // creates one locally schedules them. Arm whatever is missing (also
         // recovering alarms an OEM battery manager or a reinstall dropped).
         unawaited(_syncReminders(reconciled));
+        unawaited(_sendUnsynced(reconciled));
       } catch (_) {
         // Offline / backend down — local remains the source of truth.
       }
     } finally {
       // Only the most recent call gets to toggle loading off — a superseded
       // call finishing late shouldn't flip it back after the winner already did.
-      if (generation == _loadGeneration) {
+      if (generation == _loadGeneration && ref.mounted) {
         ref.read(followUpsLoadingProvider.notifier).set(false);
       }
     }
@@ -557,8 +594,21 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
   /// that doesn't already have them. Fail-soft: reminders are a convenience,
   /// and the list itself must render regardless.
   Future<void> _syncReminders(List<FollowUpTask> tasks) async {
+    final ref = this.ref;
     try {
+      // A callback promised with no signal has no task yet, but must still ring.
+      final waiting = await ref.read(outcomeStoreProvider).all();
+      if (!ref.mounted) return;
+      final leads = {for (final l in ref.read(leadsProvider)) l.id: l.name};
       await NotificationService.instance.syncFollowUpReminders([
+        for (final o in waiting)
+          if (o.followUpAt != null)
+            FollowUpReminderRequest(
+              taskId: o.id,
+              leadName: leads[o.leadId] ?? 'Lead',
+              taskText: 'Call back',
+              scheduledAt: o.followUpAt!,
+            ),
         for (final t in tasks)
           if (t.status != FollowUpStatus.done && t.scheduledAt != null)
             FollowUpReminderRequest(
@@ -573,6 +623,10 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
     }
   }
 
+  /// Arm the reminder for an outcome that has just been saved.
+  Future<void> syncReminders() async =>
+      _syncReminders(await ref.read(localFollowUpStoreProvider).loadAll());
+
   /// Pull-to-refresh: re-run the local+remote merge so follow-ups created or
   /// synced from another device (same telecaller account) show up here without
   /// an app restart.
@@ -582,6 +636,7 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
   /// existing fail-soft pattern); the backend sync is best-effort so a
   /// flaky/offline connection never blocks scheduling a follow-up.
   Future<void> schedule(FollowUpTask task) async {
+    _sending.add(task.id);
     await ref.read(localFollowUpStoreProvider).add(task);
     unawaited(_load());
     try {
@@ -599,9 +654,57 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
         unawaited(_load());
       }
     } catch (_) {
-      // Fail soft — stays local-only until the next successful sync.
+      // Fail soft — [_sendUnsynced] retries it on the next successful load.
+    } finally {
+      _sending.remove(task.id);
     }
   }
+
+  /// Tasks being created on the server right now, so a load that runs in the
+  /// meantime does not create them a second time.
+  final _sending = <String>{};
+
+  /// Create on the server what was scheduled while offline.
+  Future<void> _sendUnsynced(List<FollowUpTask> tasks) async {
+    final ref = this.ref;
+    // Anything older was never going to be acted on, and would reach the
+    // founder as a pile of missed callbacks.
+    final oldest = DateTime.now().subtract(const Duration(days: 1));
+    final store = ref.read(localFollowUpStoreProvider);
+    final repo = ref.read(followUpRepositoryProvider);
+    var sent = false;
+    for (final candidate in tasks) {
+      if (!_isUnsent(candidate, oldest) || !_sending.add(candidate.id)) {
+        continue;
+      }
+      try {
+        // [tasks] may be older than a send that has just finished.
+        final task = (await store.loadAll())
+            .where((t) => t.id == candidate.id && _isUnsent(t, oldest))
+            .firstOrNull;
+        if (task == null || !ref.mounted) continue;
+        final backendId = await repo.create(
+          leadId: task.leadId,
+          note: task.taskText,
+          dueAt: task.scheduledAt!,
+        );
+        if (backendId.isEmpty) continue;
+        await store.update(task.copyWith(backendId: backendId));
+        sent = true;
+      } catch (_) {
+        // Still offline, or the lead is gone. Kept on this phone.
+      } finally {
+        _sending.remove(candidate.id);
+      }
+    }
+    if (sent) unawaited(_load());
+  }
+
+  static bool _isUnsent(FollowUpTask t, DateTime oldest) =>
+      t.backendId == null &&
+      t.leadId != null &&
+      t.status != FollowUpStatus.done &&
+      t.scheduledAt?.isAfter(oldest) == true;
 
   Future<void> markDone(String id) async {
     final backendId = _backendIdFor(id);
@@ -755,14 +858,21 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
 
   @override
   CallLogSyncState build() {
-    Future.microtask(_checkPermission);
+    Future.microtask(recheck);
+    // Nothing is sent until it is known who the leads are.
+    ref.listen(leadsProvider.select((leads) => leads.isNotEmpty), (_, loaded) {
+      if (loaded) unawaited(sync());
+    });
     return const CallLogSyncState();
   }
 
-  Future<void> _checkPermission() async {
+  /// Also run when the app comes back: access may have been granted on the
+  /// Permissions screen or in the phone's settings.
+  Future<void> recheck() async {
     final granted = await ref
         .read(nativeCallLogServiceProvider)
         .hasPermission();
+    if (!ref.mounted) return;
     state = state.copyWith(checked: true, permissionGranted: granted);
     if (granted) unawaited(sync());
   }
@@ -777,6 +887,8 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
     return granted;
   }
 
+  /// Every call is listed on this phone, but only calls with a lead are sent to
+  /// the server: the rest are the telecaller's own.
   Future<void> sync() async {
     if (state.syncing || !state.permissionGranted) return;
     state = state.copyWith(syncing: true);
@@ -789,15 +901,22 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
       final entries = await ref
           .read(nativeCallLogServiceProvider)
           .fetchSince(since);
+      final readAt = DateTime.now().millisecondsSinceEpoch;
       if (entries.isNotEmpty) {
         await ref.read(localCallsProvider.notifier).ingest(entries);
+        final leads = ref.read(leadsProvider);
+        // Which calls are with leads is unknown until the list has loaded.
+        if (leads.isEmpty) return;
         try {
-          await ref.read(callLogRepositoryProvider).sync(entries);
+          await ref
+              .read(callLogRepositoryProvider)
+              .sync(callsWithLeads(entries, leads));
         } catch (_) {
-          // Fail-soft — already merged locally; retried on the next sync.
+          return; // Already listed here; sent again on the next sync.
         }
       }
-      await prefs.setInt(_lastSyncKey, DateTime.now().millisecondsSinceEpoch);
+      if (!ref.mounted) return;
+      await prefs.setInt(_lastSyncKey, readAt);
     } finally {
       state = state.copyWith(syncing: false);
     }
@@ -811,6 +930,15 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
     }
   }
 }
+
+/// The calls in [entries] that were to or from one of [leads].
+List<CallLogEntry> callsWithLeads(
+  List<CallLogEntry> entries,
+  List<Lead> leads,
+) => [
+  for (final e in entries)
+    if (LeadCallMatcher.matchInLeads(leads, e.phone) != null) e,
+];
 
 /// Builds persist-able call-log entries from an enriched lead's backend call
 /// history (only calls with a real timestamp).
@@ -946,7 +1074,7 @@ final selectedLeadProvider = Provider<Lead>((ref) {
   final leads = ref.watch(leadsProvider);
   final id = ref.watch(selectedLeadIdProvider);
   if (leads.isEmpty) return Lead.empty();
-  return leads.firstWhere((lead) => lead.id == id, orElse: () => leads.first);
+  return leads.firstWhere((lead) => lead.id == id, orElse: Lead.empty);
 });
 
 final checklistProvider =

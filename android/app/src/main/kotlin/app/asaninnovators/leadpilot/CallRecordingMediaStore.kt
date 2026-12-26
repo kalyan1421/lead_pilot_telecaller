@@ -61,7 +61,9 @@ object CallRecordingMediaStore {
             selectionArgs = null
         }
 
-        val sortOrder = "${MediaStore.Audio.Media.DATE_MODIFIED} DESC LIMIT $limit"
+        // No LIMIT here: Android 11+ rejects it ("Invalid token LIMIT"), which
+        // looked exactly like a phone with no recordings. The loop stops instead.
+        val sortOrder = "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
 
         val results = mutableListOf<Map<String, Any?>>()
         try {
@@ -81,7 +83,7 @@ object CallRecordingMediaStore {
                 } else {
                     -1
                 }
-                while (cursor.moveToNext()) {
+                while (results.size < limit && cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(collection, id)
                     results.add(
@@ -97,7 +99,8 @@ object CallRecordingMediaStore {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("CallRecordings", "Recording search failed", e)
             // A malformed selection on some OEM MediaProvider fork, or a
             // transient ContentResolver failure — an empty result is the
             // safe degradation (the caller treats it as "nothing found",

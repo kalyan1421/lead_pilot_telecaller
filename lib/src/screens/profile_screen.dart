@@ -3,15 +3,19 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppSpacing, AppRadius;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/attendance_record.dart';
 import '../models/lead.dart';
+import '../services/app_permissions.dart';
 import '../services/auto_capture_settings.dart';
+import '../services/caller_id.dart';
 import '../services/local_call_store.dart';
 import '../services/session_store.dart';
 import '../services/user_profile_store.dart';
 import '../state/providers.dart';
+import '../state/workflow.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
@@ -147,27 +151,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
                   const SizedBox(height: AppSpacing.md),
 
-                  // ── Compliance ────────────────────────────────────────────
+                  // ── Calls and privacy ────────────────────────────────────────────
                   _SettingsSection(
-                    title: 'COMPLIANCE',
+                    title: 'CALLS AND PRIVACY',
                     children: [
-                      _SettingsRow(
-                        icon: Icons.verified_outlined,
-                        label: 'Privacy Policy Compliant',
-                        trailing: _GreenBadge('Enabled'),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      _SettingsRow(
-                        icon: Icons.mic_outlined,
-                        label: 'Call Recordings',
-                        trailing: Text(
-                          '90 days',
-                          style: AppText.body13.copyWith(
-                            color: AppColors.schooner,
-                          ),
-                        ),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
                       // The self-service answer to "my calls aren't being
                       // recorded" — which folders this phone has, what access
                       // the app holds, and the one thing to do about it.
@@ -190,11 +177,38 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       // watches the phone's whole call history for lead
                       // numbers, which is a bigger ask than capturing a call
                       // the telecaller started from this app.
-                      _AutoCaptureRow(
+                      _ConsentRow(
+                        icon: Icons.phone_callback_outlined,
+                        title: 'Auto-detect lead calls',
+                        about:
+                            'Calls to or from your leads’ numbers are captured and '
+                            'analysed even when you dial from your phone’s own dialer.',
                         enabled: ref.watch(autoCaptureEnabledProvider),
                         onChanged: (value) => ref
                             .read(autoCaptureEnabledProvider.notifier)
                             .setEnabled(value),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      _ConsentRow(
+                        icon: Icons.contact_phone_outlined,
+                        title: 'Caller ID for your leads',
+                        about:
+                            'When one of your leads rings, see their name and what '
+                            'to remember. Your leads’ names and numbers are kept on '
+                            'this phone for it. Other callers are ignored.',
+                        enabled: ref.watch(callerIdProvider),
+                        onChanged: (value) async {
+                          await ref
+                              .read(callerIdProvider.notifier)
+                              .setEnabled(value);
+                          if (!value) return;
+                          final missing = await const AppPermissions().missing();
+                          if (!context.mounted) return;
+                          if (missing.contains(AppPermission.phone) ||
+                              missing.contains(AppPermission.overlay)) {
+                            await PermissionsScreen.show(context);
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -217,7 +231,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       _SettingsRow(
                         icon: Icons.lock_outline,
                         label: 'Privacy Policy',
-                        onTap: () {},
+                        onTap: () => launchUrl(
+                          Uri.parse('https://lead-pilot.web.app/privacy'),
+                          mode: LaunchMode.externalApplication,
+                        ),
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       _SettingsRow(
@@ -235,6 +252,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         iconColor: AppColors.alizarin,
                         labelColor: AppColors.alizarin,
                         onTap: () async {
+                          // Logging out wipes this phone, so give unsent
+                          // call outcomes one last chance to leave it.
+                          await ref
+                              .read(callOutcomeProvider)
+                              .flush()
+                              .timeout(const Duration(seconds: 5))
+                              .catchError((_) {});
                           await ref.read(sessionProvider.notifier).logout();
                           // logout() already wiped SharedPreferences, but these
                           // providers hold that data in memory too — without
@@ -734,12 +758,21 @@ class _SettingsRow extends StatelessWidget {
   }
 }
 
-/// Consent row for picking up calls placed or received outside the app. Spells
-/// out what gets watched — a telecaller should not have to discover from a
+/// Consent row for a feature that watches this phone's calls. Spells out what
+/// gets watched — a telecaller should not have to discover from a
 /// call appearing on its own that their call history is being read.
-class _AutoCaptureRow extends StatelessWidget {
-  const _AutoCaptureRow({required this.enabled, required this.onChanged});
+class _ConsentRow extends StatelessWidget {
+  const _ConsentRow({
+    required this.icon,
+    required this.title,
+    required this.about,
+    required this.enabled,
+    required this.onChanged,
+  });
 
+  final IconData icon;
+  final String title;
+  final String about;
   final bool enabled;
   final ValueChanged<bool> onChanged;
 
@@ -750,24 +783,19 @@ class _AutoCaptureRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.phone_callback_outlined,
-            size: 18,
-            color: AppColors.schooner,
-          ),
+          Icon(icon, size: 18, color: AppColors.schooner),
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Auto-detect lead calls',
+                  title,
                   style: AppText.body14.copyWith(color: AppColors.zeus),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Calls to or from your leads’ numbers are captured and '
-                  'analysed even when you dial from your phone’s own dialer.',
+                  about,
                   style: AppText.body13.copyWith(color: AppColors.schooner),
                 ),
               ],
@@ -776,32 +804,6 @@ class _AutoCaptureRow extends StatelessWidget {
           const SizedBox(width: AppSpacing.sm),
           Switch(value: enabled, onChanged: onChanged),
         ],
-      ),
-    );
-  }
-}
-
-class _GreenBadge extends StatelessWidget {
-  const _GreenBadge(this.label);
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: AppColors.foam,
-        borderRadius: BorderRadius.circular(AppRadius.xs),
-        border: Border.all(color: AppColors.iceCold),
-      ),
-      child: Text(
-        label,
-        style: AppText.caption11.copyWith(
-          color: AppColors.salem,
-          fontWeight: FontWeight.w700,
-          fontSize: 10,
-        ),
       ),
     );
   }

@@ -42,15 +42,18 @@ enum AppPermission {
     title: 'Phone and call history',
     why:
         'The app can tell when your call ends and bring you straight back to '
-        'log it, and can match calls you make outside the app to the right '
-        'lead.',
+        'log it, can match calls you make outside the app to the right lead, '
+        'and can show which lead is ringing if you turn on caller ID. Calls '
+        'with your leads (number, time and length) are sent to your company; '
+        'personal calls are not.',
     icon: Icons.phone_in_talk_outlined,
   ),
   overlay(
     title: 'Display over other apps',
     why:
         'Your lead\'s notes and talking points float on screen while you are '
-        'on the call, over the dialer.',
+        'on the call, over the dialer. Caller ID uses it to show which lead '
+        'is ringing.',
     icon: Icons.picture_in_picture_alt_outlined,
   ),
   batteryExemption(

@@ -15,6 +15,7 @@ import '../theme/app_theme.dart';
 import '../widgets/deal_closed_sheet.dart';
 import '../widgets/edit_lead_sheet.dart';
 import '../widgets/call_recording_player.dart';
+import '../widgets/lead_actions.dart';
 import '../widgets/leadpilot_widgets.dart';
 import '../widgets/schedule_call_sheet.dart';
 import '../widgets/upload_recording_sheet.dart';
@@ -39,9 +40,15 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
     // way (post-call, follow-ups, call log, a deep link) would show empty
     // panels. Fetch the full detail as soon as the screen opens; enrich() is
     // idempotent and fail-soft, so a duplicate call from the Home tap is fine.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(leadsProvider.notifier).enrich(widget.leadId);
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  bool _loading = true;
+
+  Future<void> _load() async {
+    if (!_loading) setState(() => _loading = true);
+    await ref.read(leadsProvider.notifier).enrich(widget.leadId);
+    if (mounted) setState(() => _loading = false);
   }
 
   @override
@@ -50,8 +57,12 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (item) => item.id == leadId,
-      orElse: () => leads.isEmpty ? Lead.empty() : leads.first,
+      orElse: Lead.empty,
     );
+
+    if (lead.id.isEmpty) {
+      return LeadNotLoaded(loading: _loading, onRetry: _load);
+    }
 
     // Merge any locally-recorded calls for this lead into the backend history.
     // Read by lead id off its own index: the in-memory call log is a page now,
@@ -111,7 +122,9 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
               child: PrimaryButton(
                 label: 'Start Call',
                 icon: Icons.phone_outlined,
-                onTap: () => context.push('/leads/${lead.id}/pre-call'),
+                onTap: lead.dnd
+                    ? null
+                    : () => context.push('/leads/${lead.id}/pre-call'),
               ),
             ),
             const AppGap.xs(axis: Axis.horizontal),
@@ -120,7 +133,7 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
               child: SecondaryButton(
                 label: '',
                 icon: Icons.sms_outlined,
-                onTap: () => launchSms(lead.phone),
+                onTap: lead.dnd ? null : () => launchSms(lead.phone),
               ),
             ),
             const AppGap.xs(axis: Axis.horizontal),
@@ -145,6 +158,12 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
               lastContactLabel: _relativeDay(lead.lastContact),
             ),
             const AppGap.md(),
+            if (lead.dnd) const DoNotCallNotice() else LeadActions(lead: lead),
+            if (!lead.dnd && lead.suggestedMessages.isNotEmpty) ...[
+              const AppGap.md(),
+              SuggestedMessages(lead: lead),
+            ],
+            const AppGap.md(),
             _PipelineStrip(leadId: lead.id),
             const AppGap.md(),
             // What to do next sits right under the current stage — the
@@ -161,6 +180,10 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
             const AppGap.md(),
             MemoryPanel(lead: lead),
             const AppGap.md(),
+            if (lead.activity.isNotEmpty || lead.enquiries.length > 1) ...[
+              LeadActivityPanel(lead: lead),
+              const AppGap.md(),
+            ],
             CallHistoryPanel(
               leadId: lead.id,
               leadName: lead.name,

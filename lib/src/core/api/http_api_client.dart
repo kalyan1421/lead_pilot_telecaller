@@ -8,6 +8,12 @@ import 'api_client.dart';
 import 'api_config.dart';
 import 'api_exception.dart';
 
+/// What came of trying to renew an expired session.
+///
+/// [unavailable] is separate from [rejected] on purpose: a phone with no
+/// signal has not been signed out, and must not lose its unsent work.
+enum SessionRenewal { renewed, rejected, unavailable }
+
 /// Concrete [ApiClient] backed by `package:http`.
 ///
 /// Builds URLs with [ApiConfig.uri], attaches [ApiConfig.defaultHeaders],
@@ -21,6 +27,7 @@ class HttpApiClient implements ApiClient {
     this.onConnectivityOk,
     this.onConnectivityIssue,
     this.onUnauthorized,
+    this.renewSession,
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
@@ -64,6 +71,11 @@ class HttpApiClient implements ApiClient {
   /// way to recover short of the user manually logging out.
   final void Function()? onUnauthorized;
 
+  /// Trades the refresh token for a new access token when [staleToken] is
+  /// rejected. The request is then sent once more. Null keeps the old
+  /// behaviour: a rejected token signs the telecaller out.
+  final Future<SessionRenewal> Function(String staleToken)? renewSession;
+
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) =>
       _send('GET', path, query: query);
@@ -89,6 +101,7 @@ class HttpApiClient implements ApiClient {
     String path, {
     Object? body,
     Map<String, dynamic>? query,
+    bool retried = false,
   }) async {
     final token = getToken?.call();
     if (token == null && !_publicPaths.contains(path)) {
@@ -117,7 +130,15 @@ class HttpApiClient implements ApiClient {
         onConnectivityIssue?.call();
       }
       if (response.statusCode == 401 && token != null) {
-        onUnauthorized?.call();
+        final renewal = retried
+            // The new token was accepted moments ago, so this 401 is about the
+            // request itself (e.g. a wrong current password).
+            ? SessionRenewal.renewed
+            : await renewSession?.call(token) ?? SessionRenewal.rejected;
+        if (renewal == SessionRenewal.rejected) onUnauthorized?.call();
+        if (renewal == SessionRenewal.renewed && !retried) {
+          return await _send(method, path, body: body, query: query, retried: true);
+        }
       }
       return _decode(response, method, path);
     } on TimeoutException catch (e) {

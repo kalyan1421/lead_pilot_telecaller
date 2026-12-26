@@ -55,7 +55,7 @@ class _EditLeadSheetState extends ConsumerState<EditLeadSheet> {
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.lead.name);
-    _phone = TextEditingController(text: localPhoneDigits(widget.lead.phone));
+    _phone = TextEditingController(text: editablePhone(widget.lead.phone));
     // Only preselect when the lead's current intent is one of the known
     // options; an empty/legacy value leaves the dropdown on its hint.
     _status = _statusOptions.contains(widget.lead.intent)
@@ -79,12 +79,12 @@ class _EditLeadSheetState extends ConsumerState<EditLeadSheet> {
         ..showSnackBar(const SnackBar(content: Text('Name is required')));
       return;
     }
-    final localDigits = _phone.text.trim();
-    if (localDigits.length != 10) {
+    final phone = composePhone(_phone.text);
+    if (!isCompletePhone(_phone.text)) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(
-          const SnackBar(content: Text('Enter a valid 10-digit phone number')),
+          const SnackBar(content: Text('Enter a valid phone number')),
         );
       return;
     }
@@ -96,7 +96,7 @@ class _EditLeadSheetState extends ConsumerState<EditLeadSheet> {
             widget.lead.id,
             LeadOverride(
               name: _name.text.trim(),
-              phone: '+91$localDigits',
+              phone: phone,
               intent: _status,
               source: _source,
               temperature: _temperature,
@@ -109,7 +109,7 @@ class _EditLeadSheetState extends ConsumerState<EditLeadSheet> {
       // here is not worth blocking or undoing it.
       final outcome = await ref
           .read(deviceContactServiceProvider)
-          .saveLead(name: _name.text, phone: '+91$localDigits');
+          .saveLead(name: _name.text, phone: phone);
       if (outcome.isNoteworthy && mounted) {
         ScaffoldMessenger.of(context)
           ..clearSnackBars()

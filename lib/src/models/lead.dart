@@ -166,6 +166,11 @@ class Lead {
     this.isClient = false,
     this.clientSince,
     this.latestCall,
+    this.rowId,
+    this.dnd = false,
+    this.activity = const [],
+    this.enquiries = const [],
+    this.suggestedMessages = const [],
   });
 
   final String id;
@@ -220,6 +225,23 @@ class Lead {
   /// without another request. Null until a call has been analysed.
   final LatestCall? latestCall;
 
+  /// The backend's `Lead.id`. [id] is the contact_key; visits, shares and push
+  /// payloads name the row instead. Null until the server has sent it.
+  final String? rowId;
+
+  /// This person asked not to be contacted. They stay visible, but the app
+  /// must not offer to call or message them.
+  final bool dnd;
+
+  /// What happened between calls, newest first: shares, opens and notes.
+  final List<LeadActivity> activity;
+
+  /// Every time this person enquired, newest first.
+  final List<LeadEnquiry> enquiries;
+
+  /// Messages the founder's automations prepared and nobody has shared yet.
+  final List<SuggestedMessage> suggestedMessages;
+
   /// Narrow copy for the customer flag alone.
   ///
   /// A general `copyWith` on [Lead] would need ~20 nullable parameters and
@@ -250,6 +272,11 @@ class Lead {
     isClient: isClient,
     clientSince: isClient ? clientSince : null,
     latestCall: latestCall,
+    rowId: rowId,
+    dnd: dnd,
+    activity: activity,
+    enquiries: enquiries,
+    suggestedMessages: suggestedMessages,
   );
 
   /// Safe placeholder used while the inbox is loading or empty, so providers
@@ -336,6 +363,67 @@ class Lead {
     'next_step': nextStep,
     'pending_commitments': pendingCommitments,
   };
+}
+
+/// One entry on a lead's timeline between calls (the backend's `activity`).
+class LeadActivity {
+  const LeadActivity({required this.kind, required this.summary, this.at});
+
+  final String kind;
+  final String summary;
+  final DateTime? at;
+
+  factory LeadActivity.fromJson(Map<String, dynamic> j) => LeadActivity(
+    kind: j['kind'] as String? ?? '',
+    summary: j['summary'] as String? ?? '',
+    at: _parseNullableDate(j['shared_at'])?.toLocal(),
+  );
+
+  /// "Shared", never "sent": WhatsApp opens with the text ready and nothing
+  /// tells us whether it was sent.
+  String get label => switch (kind) {
+    'whatsapp_shared' => 'WhatsApp shared: $summary',
+    _ => summary,
+  };
+}
+
+/// A WhatsApp message waiting for the telecaller to check and share.
+class SuggestedMessage {
+  const SuggestedMessage({
+    required this.templateId,
+    required this.name,
+    this.why = '',
+  });
+
+  final String templateId;
+  final String name;
+
+  /// What set it off, e.g. "Moved to Interested".
+  final String why;
+
+  static SuggestedMessage? fromJson(Object? j) =>
+      j is Map && j['template_id'] is String
+      ? SuggestedMessage(
+          templateId: j['template_id'] as String,
+          name: j['template_name'] as String? ?? 'Message',
+          why: j['why'] as String? ?? '',
+        )
+      : null;
+}
+
+/// One enquiry from this person (the backend's `enquiries`).
+class LeadEnquiry {
+  const LeadEnquiry({required this.label, this.source, this.receivedAt});
+
+  final String label;
+  final String? source;
+  final DateTime? receivedAt;
+
+  factory LeadEnquiry.fromJson(Map<String, dynamic> j) => LeadEnquiry(
+    label: j['label'] as String? ?? 'Enquiry',
+    source: j['source'] as String?,
+    receivedAt: _parseNullableDate(j['received_at'])?.toLocal(),
+  );
 }
 
 /// The newest analysed call for a lead: the recording plus what the AI heard.

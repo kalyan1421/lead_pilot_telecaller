@@ -89,12 +89,12 @@ class _AddOutboundLeadScreenState extends ConsumerState<AddOutboundLeadScreen> {
   void initState() {
     super.initState();
     _phoneController = TextEditingController(
-      text: localPhoneDigits(ref.read(outboundLeadDraftProvider).phone),
+      text: editablePhone(ref.read(outboundLeadDraftProvider).phone),
     );
     _phoneController.addListener(() {
       ref
           .read(outboundLeadDraftProvider.notifier)
-          .updatePhone('+91${_phoneController.text.trim()}');
+          .updatePhone(composePhone(_phoneController.text));
     });
   }
 
@@ -183,9 +183,9 @@ class _AddOutboundLeadScreenState extends ConsumerState<AddOutboundLeadScreen> {
       _toast('Enter lead name before uploading a recording');
       return;
     }
-    if (_phoneController.text.trim().length != 10) {
+    if (!isCompletePhone(_phoneController.text)) {
       _toast(
-        'Enter a valid 10-digit phone number before uploading a recording',
+        'Enter a valid phone number before uploading a recording',
       );
       return;
     }
@@ -376,8 +376,8 @@ class _AddOutboundLeadScreenState extends ConsumerState<AddOutboundLeadScreen> {
       _toast('Name is required');
       return null;
     }
-    if (_phoneController.text.trim().length != 10) {
-      _toast('Enter a valid 10-digit phone number');
+    if (!isCompletePhone(_phoneController.text)) {
+      _toast('Enter a valid phone number');
       return null;
     }
     setState(() => _saving = true);
@@ -395,7 +395,7 @@ class _AddOutboundLeadScreenState extends ConsumerState<AddOutboundLeadScreen> {
       // to next.
       final outcome = await ref
           .read(deviceContactServiceProvider)
-          .saveLead(name: draft.name, phone: _phoneController.text);
+          .saveLead(name: draft.name, phone: composePhone(_phoneController.text));
       if (outcome.isNoteworthy) _toast(outcome.message!);
 
       return key;

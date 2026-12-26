@@ -39,6 +39,23 @@ class PushNotificationService {
   String? _jwt;
   bool _ready = false;
 
+  final _arrived = StreamController<void>.broadcast();
+  final _tapped = StreamController<Map<String, dynamic>>.broadcast();
+  Map<String, dynamic>? _launchedFrom;
+
+  /// A push came in while the app was open: what it is about has changed.
+  Stream<void> get arrived => _arrived.stream;
+
+  /// The data of each notification the telecaller taps.
+  Stream<Map<String, dynamic>> get tapped => _tapped.stream;
+
+  /// The notification that started the app, once.
+  Map<String, dynamic>? takeLaunchMessage() {
+    final data = _launchedFrom;
+    _launchedFrom = null;
+    return data;
+  }
+
   Future<void> init() async {
     try {
       final messaging = FirebaseMessaging.instance;
@@ -49,6 +66,7 @@ class PushNotificationService {
       // get shown by the OS automatically (unlike background/terminated) —
       // the app has to render it itself.
       FirebaseMessaging.onMessage.listen((message) {
+        _arrived.add(null);
         final notification = message.notification;
         if (notification == null) return;
         NotificationService.instance.showNow(
@@ -59,6 +77,9 @@ class PushNotificationService {
           body: notification.body ?? '',
         );
       });
+
+      FirebaseMessaging.onMessageOpenedApp.listen((m) => _tapped.add(m.data));
+      _launchedFrom = (await messaging.getInitialMessage())?.data;
 
       // The token can rotate at any time (app reinstall, token expiry,
       // etc.) — re-register whenever it does, but only while logged in.
@@ -86,12 +107,31 @@ class PushNotificationService {
     _jwt = jwt;
     final messaging = _messaging;
     if (!_ready || messaging == null) return;
+    // A token fetched while the old one is being deleted would go with it.
+    await _forgetting;
+    if (_jwt != jwt) return;
     try {
       final token = await messaging.getToken();
       if (token != null) await _register(jwt, token);
     } catch (_) {
       // No push this session — the rest of the app works the same either way.
     }
+  }
+
+  Future<void>? _forgetting;
+
+  /// Signing out: this phone's address is given up, so the server can no longer
+  /// deliver the last person's lead names to whoever holds it next. With no
+  /// signal it stays until the next person signs in and takes it over.
+  void forgetToken() {
+    _jwt = null;
+    final messaging = _messaging;
+    if (!_ready || messaging == null) return;
+    _forgetting = messaging
+        .deleteToken()
+        .timeout(const Duration(seconds: 10))
+        .catchError((_) {})
+        .whenComplete(() => _forgetting = null);
   }
 
   Future<void> _register(String jwt, String token) async {

@@ -18,7 +18,11 @@ import '../state/providers.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_spacing.dart';
 import '../theme/app_theme.dart';
+import '../models/workflow.dart';
+import '../state/workflow.dart';
+import '../widgets/call_outcome_sheet.dart';
 import '../widgets/leadpilot_widgets.dart';
+import '../widgets/sheet_frame.dart';
 import 'call_detail_screen.dart';
 
 class PostCallScreen extends ConsumerStatefulWidget {
@@ -54,6 +58,12 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
   bool _openingSavedCallDetail = false;
   late bool _newCallStateReady;
 
+  /// Fixed for this screen, so correcting an outcome updates the same call.
+  final _openedAt = DateTime.now();
+  CallOutcome? _outcome;
+  bool _outcomeSettled = false;
+  bool _askingOutcome = false;
+
   static const _tabs = ['Summary', 'Score', 'Transcript'];
 
   @override
@@ -86,6 +96,7 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
         setState(() => _newCallStateReady = true);
         if (widget.captureOnOpen) {
           unawaited(_captureWithRetries());
+          unawaited(_askOutcome());
         }
       } else {
         // Viewing history — restore the last saved transcript if available.
@@ -114,9 +125,50 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
       // a single scan on resume can miss it (the reported "have to upload
       // manually"). Retry a few times before giving up.
       unawaited(_captureWithRetries());
+      if (!_outcomeSettled) unawaited(_askOutcome());
       // Retry any uploads that failed earlier (offline/network drop) — durable
       // outbox drain, so a queued recording isn't lost.
       unawaited(ref.read(callCaptureProvider.notifier).drainOutbox());
+    }
+  }
+
+  Future<void> _askOutcome() async {
+    if (!widget.isNewCall || _askingOutcome || !mounted) return;
+    // The dialer's return and the call bubble's link can each open this screen
+    // for one call. Only the one on top asks.
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    final lead = ref
+        .read(leadsProvider)
+        .firstWhere((l) => l.id == widget.leadId, orElse: Lead.empty);
+    if (lead.id.isEmpty) {
+      // A cold start from the call overlay, before the inbox has loaded.
+      await ref.read(leadsProvider.notifier).enrich(widget.leadId);
+      if (!mounted || _askingOutcome) return;
+      if (ref.read(leadsProvider).every((l) => l.id != widget.leadId)) return;
+      return _askOutcome();
+    }
+    _askingOutcome = true;
+    final dialledAt = ref.read(dialledAtProvider)[lead.id];
+    final result = await CallOutcomeSheet.show(
+      context,
+      lead: lead,
+      callAt: dialledAt ?? _openedAt,
+      // Opened by the overlay after a restart, the start time is not known:
+      // look back far enough to cover a long call.
+      searchFrom:
+          dialledAt?.subtract(const Duration(minutes: 1)) ??
+          _openedAt.subtract(const Duration(hours: 2)),
+    );
+    if (!mounted) return;
+    setState(() {
+      _askingOutcome = false;
+      if (result != null) _outcomeSettled = true;
+      if (result?.outcome != null) _outcome = result!.outcome;
+    });
+    final next = result?.next;
+    if (next != null) {
+      _openingSavedCallDetail = true;
+      context.pushReplacement('/leads/${next.contactKey}/pre-call');
     }
   }
 
@@ -134,7 +186,8 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
     final notifier = ref.read(callCaptureProvider.notifier);
     for (final delay in delays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
-      if (!mounted) return;
+      // Carries on after this screen closes: a telecaller who moves straight
+      // to the next lead must not lose this call's recording.
       final current = notifier.stateFor(widget.leadId);
       if (current.hasRecording ||
           current.isBusy ||
@@ -160,7 +213,10 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
   /// recording is processed, continue into the persisted Call Details route
   /// so the user gets the complete transcript UI, including "View English".
   void _openSavedCallDetailWhenReady(CallCaptureState? capture, Lead lead) {
-    if (!widget.isNewCall || !_newCallStateReady || _openingSavedCallDetail) {
+    if (!widget.isNewCall ||
+        !_newCallStateReady ||
+        _askingOutcome ||
+        _openingSavedCallDetail) {
       return;
     }
     final callId = capture?.transcription?.callId;
@@ -188,7 +244,7 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (l) => l.id == widget.leadId,
-      orElse: () => leads.first,
+      orElse: Lead.empty,
     );
     final callNotes = ref.watch(callNotesProvider)[widget.leadId] ?? '';
     final capture = ref.watch(callCaptureProvider)[widget.leadId];
@@ -262,6 +318,20 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
           child: Column(
             children: [
               _CallDetailHeader(lead: lead, analysis: analysis),
+              if (widget.isNewCall)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: SheetRow(
+                    icon: Icons.fact_check_outlined,
+                    title: _outcome == null
+                        ? 'How did the call go?'
+                        : 'Outcome: ${_outcome!.label}',
+                    subtitle: _outcome == null
+                        ? 'Record the outcome and move to the next lead'
+                        : 'Tap to change it',
+                    onTap: _askOutcome,
+                  ),
+                ),
               _TabStrip(
                 tabs: _tabs,
                 selectedIndex: _selectedTab,
@@ -1356,7 +1426,7 @@ class _TranscriptTabState extends ConsumerState<_TranscriptTab> {
     final leads = ref.watch(leadsProvider);
     final lead = leads.firstWhere(
       (l) => l.id == widget.leadId,
-      orElse: () => leads.first,
+      orElse: Lead.empty,
     );
 
     if (transcription == null || transcription.entries.isEmpty) {

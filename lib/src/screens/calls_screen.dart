@@ -526,7 +526,10 @@ class _CallLogPermissionCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  "Grant call log access to log inbound, outbound and missed calls automatically.",
+                  
+                  'Your whole call log is shown here, on this phone only. Calls '
+                  'with your leads (number, time and length) are also sent to '
+                  'your company. Personal calls are not.',
                   style: AppText.caption11.copyWith(
                     color: AppColors.governorBay,
                   ),

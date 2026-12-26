@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'session_store.dart';
+
 /// Telecaller consent for picking up calls they did NOT place through the app.
 ///
 /// Default off, and never turned on implicitly. Capturing a call the telecaller
@@ -17,12 +19,16 @@ class AutoCaptureSettingsController extends Notifier<bool> {
 
   @override
   bool build() {
+    // Consent belongs to the person, so it does not outlive their session.
+    ref.watch(sessionProvider.select((s) => s.userId));
     _load();
     return false;
   }
 
   Future<void> _load() async {
+    final ref = this.ref;
     final prefs = await SharedPreferences.getInstance();
+    if (!ref.mounted) return;
     state = prefs.getBool(_key) ?? false;
   }
 

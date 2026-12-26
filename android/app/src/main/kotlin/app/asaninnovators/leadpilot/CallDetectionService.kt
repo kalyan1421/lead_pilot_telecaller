@@ -30,7 +30,8 @@ import android.telephony.TelephonyManager
  * outbound identically. That needs only READ_CALL_LOG + READ_PHONE_STATE, both
  * already granted for the Calls screen.
  *
- * This service knows nothing about leads. Matching, capture and upload all live
+ * Beyond handing a ringing number to [CallerCard], which looks it up in the
+ * list Dart saved, this service knows nothing about leads. Matching, capture and upload all live
  * in Dart (see CallCaptureController) so the two detection paths — this one and
  * the on-open backfill sweep — can't drift apart.
  *
@@ -44,6 +45,7 @@ class CallDetectionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wasOffHook = false
     private var phoneListenerActive = false
+    private val callerCard by lazy { CallerCard(this) }
 
     /** Number seen at RINGING, used as a cross-check for inbound calls. */
     private var ringingNumber: String? = null
@@ -59,12 +61,19 @@ class CallDetectionService : Service() {
     private fun handleCallState(state: Int, phoneNumber: String?) {
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
-                if (!phoneNumber.isNullOrBlank()) ringingNumber = phoneNumber
+                if (!phoneNumber.isNullOrBlank()) {
+                    ringingNumber = phoneNumber
+                    callerCard.ringing(phoneNumber)
+                }
             }
 
-            TelephonyManager.CALL_STATE_OFFHOOK -> wasOffHook = true
+            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                wasOffHook = true
+                callerCard.answered()
+            }
 
             TelephonyManager.CALL_STATE_IDLE -> {
+                callerCard.hide()
                 val fallbackNumber = ringingNumber
                 ringingNumber = null
                 if (!wasOffHook) return
@@ -135,7 +144,7 @@ class CallDetectionService : Service() {
                 ),
                 null,
                 null,
-                "${CallLog.Calls.DATE} DESC LIMIT 1",
+                "${CallLog.Calls.DATE} DESC",
             )?.use { cursor ->
                 if (!cursor.moveToFirst()) return null
                 val number = cursor.getString(0) ?: return null
@@ -208,6 +217,7 @@ class CallDetectionService : Service() {
 
     override fun onDestroy() {
         unregisterPhoneListener()
+        callerCard.hide()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

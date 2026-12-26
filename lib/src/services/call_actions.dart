@@ -174,6 +174,26 @@ Future<bool> stopCallDetection() async {
   return false;
 }
 
+/// The leads the phone may recognise when they ring, as JSON keyed by the last
+/// ten digits. Null deletes them, which is also what turns the card off.
+Future<bool> saveCallerDirectory(String? json) async {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      return await _callActionsChannel.invokeMethod<bool>(
+            'saveCallerDirectory',
+            {'json': json},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 /// Explicitly re-asks for the battery-optimization exemption and (on
 /// Xiaomi/Redmi/POCO) the MIUI autostart screen — the automatic in-call ask
 /// only ever fires once, ever, with no way back in if the user dismissed it.
