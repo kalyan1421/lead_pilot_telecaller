@@ -144,7 +144,7 @@ class CallDetectionService : Service() {
                 ),
                 null,
                 null,
-                "${CallLog.Calls.DATE} DESC LIMIT 1",
+                "${CallLog.Calls.DATE} DESC",
             )?.use { cursor ->
                 if (!cursor.moveToFirst()) return null
                 val number = cursor.getString(0) ?: return null

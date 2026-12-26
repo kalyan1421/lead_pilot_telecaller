@@ -82,7 +82,7 @@ class _PreCallScreenState extends ConsumerState<PreCallScreen> {
         subtitle: lead.name,
         onBack: () => goBackOr(context, '/leads/${lead.id}'),
         bottom: BottomActionBar(
-          caption: 'Call will be recorded with IVR consent in Telugu',
+          caption: 'Tell the lead if your phone records the call',
           children: [
             Expanded(
               child: PrimaryButton(

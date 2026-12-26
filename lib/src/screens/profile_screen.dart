@@ -151,27 +151,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
                   const SizedBox(height: AppSpacing.md),
 
-                  // ── Compliance ────────────────────────────────────────────
+                  // ── Calls and privacy ────────────────────────────────────────────
                   _SettingsSection(
-                    title: 'COMPLIANCE',
+                    title: 'CALLS AND PRIVACY',
                     children: [
-                      _SettingsRow(
-                        icon: Icons.verified_outlined,
-                        label: 'Privacy Policy Compliant',
-                        trailing: _GreenBadge('Enabled'),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      _SettingsRow(
-                        icon: Icons.mic_outlined,
-                        label: 'Call Recordings',
-                        trailing: Text(
-                          '90 days',
-                          style: AppText.body13.copyWith(
-                            color: AppColors.schooner,
-                          ),
-                        ),
-                      ),
-                      const Divider(height: 1, indent: 16, endIndent: 16),
                       // The self-service answer to "my calls aren't being
                       // recorded" — which folders this phone has, what access
                       // the app holds, and the one thing to do about it.
@@ -821,32 +804,6 @@ class _ConsentRow extends StatelessWidget {
           const SizedBox(width: AppSpacing.sm),
           Switch(value: enabled, onChanged: onChanged),
         ],
-      ),
-    );
-  }
-}
-
-class _GreenBadge extends StatelessWidget {
-  const _GreenBadge(this.label);
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: AppColors.foam,
-        borderRadius: BorderRadius.circular(AppRadius.xs),
-        border: Border.all(color: AppColors.iceCold),
-      ),
-      child: Text(
-        label,
-        style: AppText.caption11.copyWith(
-          color: AppColors.salem,
-          fontWeight: FontWeight.w700,
-          fontSize: 10,
-        ),
       ),
     );
   }

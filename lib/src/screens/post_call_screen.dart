@@ -134,6 +134,9 @@ class _PostCallScreenState extends ConsumerState<PostCallScreen>
 
   Future<void> _askOutcome() async {
     if (!widget.isNewCall || _askingOutcome || !mounted) return;
+    // The dialer's return and the call bubble's link can each open this screen
+    // for one call. Only the one on top asks.
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     final lead = ref
         .read(leadsProvider)
         .firstWhere((l) => l.id == widget.leadId, orElse: Lead.empty);
