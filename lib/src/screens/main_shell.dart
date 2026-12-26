@@ -151,7 +151,7 @@ class _MainShellState extends ConsumerState<MainShell>
       unawaited(ref.read(callOutcomeProvider).flush());
       unawaited(ref.read(queueProvider.notifier).refresh());
       unawaited(ref.read(callerIdProvider.notifier).sync());
-      unawaited(ref.read(callLogSyncProvider.notifier).sync());
+      unawaited(ref.read(callLogSyncProvider.notifier).recheck());
       // The listener cannot attach until the phone permission is granted, and
       // granting it brings the app back here. Harmless when already attached.
       if (ref.read(callListenerNeededProvider)) unawaited(startCallDetection());

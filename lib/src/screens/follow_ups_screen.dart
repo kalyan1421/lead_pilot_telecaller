@@ -284,6 +284,50 @@ class _FollowUpsScreenState extends ConsumerState<FollowUpsScreen>
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// [tasks] under the heading each belongs to, soonest first.
+@visibleForTesting
+List<(String, List<FollowUpTask>)> followUpSections(List<FollowUpTask> tasks) {
+  String heading(FollowUpTask t) => switch (t.status) {
+    FollowUpStatus.done => 'DONE',
+    FollowUpStatus.overdue => 'OVERDUE',
+    _ => t.dueToday ? 'TODAY' : 'UPCOMING',
+  };
+  final sorted = [...tasks]
+    ..sort((a, b) {
+      final (x, y) = (a.scheduledAt, b.scheduledAt);
+      if (x == null || y == null) return x == y ? 0 : (x == null ? 1 : -1);
+      return x.compareTo(y);
+    });
+  return [
+    for (final label in ['OVERDUE', 'TODAY', 'UPCOMING', 'DONE'])
+      if (sorted.any((t) => heading(t) == label))
+        (label, [for (final t in sorted) if (heading(t) == label) t]),
+  ];
+}
+
+/// "Today, 3:05 PM" or "28 Dec, 9:00 AM".
+@visibleForTesting
+String dueLabelAt(DateTime due, DateTime now) {
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final days = DateTime.utc(
+    due.year,
+    due.month,
+    due.day,
+  ).difference(DateTime.utc(now.year, now.month, now.day)).inDays;
+  final day = switch (days) {
+    0 => 'Today',
+    1 => 'Tomorrow',
+    -1 => 'Yesterday',
+    _ => '${due.day} ${months[due.month - 1]}',
+  };
+  final hour = due.hour % 12 == 0 ? 12 : due.hour % 12;
+  final minute = due.minute.toString().padLeft(2, '0');
+  return '$day, $hour:$minute ${due.hour < 12 ? 'AM' : 'PM'}';
+}
+
 class _TaskList extends StatelessWidget {
   const _TaskList({
     required this.tasks,
@@ -340,21 +384,18 @@ class _TaskList extends StatelessWidget {
         ],
       );
     } else {
-      // Separate overdue from the rest for ordering
-      final overdue = tasks.where((t) => t.status == FollowUpStatus.overdue).toList();
-      final rest = tasks.where((t) => t.status != FollowUpStatus.overdue).toList();
-
       list = ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
         children: [
-          if (overdue.isNotEmpty) ...[
-            _SectionLabel('OVERDUE', color: AppColors.alizarin),
-            for (final t in overdue) _TaskTile(task: t),
-          ],
-          if (rest.isNotEmpty) ...[
-            _SectionLabel('TODAY'),
-            for (final t in rest) _TaskTile(task: t),
+          for (final (label, group) in followUpSections(tasks)) ...[
+            _SectionLabel(
+              label,
+              color: label == 'OVERDUE'
+                  ? AppColors.alizarin
+                  : AppColors.schooner,
+            ),
+            for (final t in group) _TaskTile(task: t),
           ],
         ],
       );
@@ -424,6 +465,9 @@ class _TaskTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isOverdue = task.status == FollowUpStatus.overdue;
     final isDone = task.status == FollowUpStatus.done;
+    final dueLabel = task.scheduledAt == null
+        ? task.dueLabel
+        : dueLabelAt(task.scheduledAt!, DateTime.now());
     final notifier = ref.read(followUpsProvider.notifier);
 
     return Dismissible(
@@ -507,7 +551,11 @@ class _TaskTile extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(AppRadius.xs),
                       ),
                       child: Text(
-                        isOverdue ? 'OVERDUE' : 'PENDING',
+                        isDone
+                            ? 'DONE'
+                            : isOverdue
+                            ? 'OVERDUE'
+                            : 'PENDING',
                         style: AppText.label11.copyWith(
                           color: isOverdue ? AppColors.white : AppColors.schooner,
                           fontSize: 9,
@@ -529,10 +577,10 @@ class _TaskTile extends ConsumerWidget {
                     ],
                   ],
                 ),
-                if (task.dueLabel != null) ...[
+                if (dueLabel != null) ...[
                   const SizedBox(height: 2),
                   Text(
-                    task.dueLabel!,
+                    dueLabel,
                     style: AppText.caption11.copyWith(
                       color: isOverdue ? AppColors.alizarin : AppColors.schooner,
                       fontWeight: isOverdue ? FontWeight.w600 : FontWeight.w400,

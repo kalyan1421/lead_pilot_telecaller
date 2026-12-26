@@ -287,19 +287,26 @@ class LeadsController extends Notifier<List<Lead>> {
   Lead _withOverride(Lead lead) => _overrides[lead.id]?.applyTo(lead) ?? lead;
 
   Future<void> _load() async {
+    // Signing out rebuilds this provider and replaces [ref]; a load begun for
+    // the last account must stop there, not fill in the next one's inbox.
+    final ref = this.ref;
     // A force-logout invalidates this provider (see `_forceLogout`), which
     // re-runs `build()` and re-schedules `_load()` here — but the router is
     // about to redirect to `/login` regardless, so fetching (and, on
     // failure, falling back to mock data) would just flash fake leads on
     // whatever screen is still mounted for that one frame.
-    if (!ref.read(sessionProvider).isLoggedIn) return;
+    if (!ref.mounted || !ref.read(sessionProvider).isLoggedIn) return;
     ref.read(leadsLoadingProvider.notifier).set(true);
-    _overrides = await ref.read(localLeadOverrideStoreProvider).loadAll();
+    final overrides = await ref.read(localLeadOverrideStoreProvider).loadAll();
+    if (!ref.mounted) return;
+    _overrides = overrides;
     try {
       final fetched = await ref.read(leadRepositoryProvider).fetchInbox();
+      if (!ref.mounted) return;
       state = [for (final l in fetched) _withOverride(l)];
       ref.read(leadsUsingFallbackProvider.notifier).set(false);
     } catch (_) {
+      if (!ref.mounted) return;
       // Never show mock leads in a real build: a telecaller could call a
       // sample number or log work against a lead that doesn't exist. Keep
       // whatever real leads are already on screen (a failed refresh must not
@@ -312,7 +319,7 @@ class LeadsController extends Notifier<List<Lead>> {
           .read(leadsUsingFallbackProvider.notifier)
           .set(reachable || state.isNotEmpty);
     } finally {
-      ref.read(leadsLoadingProvider.notifier).set(false);
+      if (ref.mounted) ref.read(leadsLoadingProvider.notifier).set(false);
     }
   }
 
@@ -519,6 +526,11 @@ class FollowUpController extends Notifier<List<FollowUpTask>> {
     // synchronously as its first step, and Riverpod forbids a provider from
     // modifying another provider while it's still inside its own `build()`.
     Future.microtask(_load);
+    // Follow-ups made on the server only name their lead by id; the names come
+    // with the inbox, which may well arrive second.
+    ref.listen(leadsProvider.select((leads) => leads.isNotEmpty), (_, loaded) {
+      if (loaded) unawaited(_load());
+    });
     return const [];
   }
 
@@ -846,7 +858,7 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
 
   @override
   CallLogSyncState build() {
-    Future.microtask(_checkPermission);
+    Future.microtask(recheck);
     // Nothing is sent until it is known who the leads are.
     ref.listen(leadsProvider.select((leads) => leads.isNotEmpty), (_, loaded) {
       if (loaded) unawaited(sync());
@@ -854,10 +866,13 @@ class CallLogSyncController extends Notifier<CallLogSyncState> {
     return const CallLogSyncState();
   }
 
-  Future<void> _checkPermission() async {
+  /// Also run when the app comes back: access may have been granted on the
+  /// Permissions screen or in the phone's settings.
+  Future<void> recheck() async {
     final granted = await ref
         .read(nativeCallLogServiceProvider)
         .hasPermission();
+    if (!ref.mounted) return;
     state = state.copyWith(checked: true, permissionGranted: granted);
     if (granted) unawaited(sync());
   }

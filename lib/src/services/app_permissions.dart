@@ -43,7 +43,9 @@ enum AppPermission {
     why:
         'The app can tell when your call ends and bring you straight back to '
         'log it, can match calls you make outside the app to the right lead, '
-        'and can show which lead is ringing if you turn on caller ID.',
+        'and can show which lead is ringing if you turn on caller ID. Calls '
+        'with your leads (number, time and length) are sent to your company; '
+        'personal calls are not.',
     icon: Icons.phone_in_talk_outlined,
   ),
   overlay(

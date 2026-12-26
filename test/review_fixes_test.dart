@@ -11,6 +11,8 @@ import 'package:lead_pilot_telecaller/src/core/api/api_exception.dart';
 import 'package:lead_pilot_telecaller/src/core/api/http_api_client.dart';
 import 'package:lead_pilot_telecaller/src/models/call_recording.dart';
 import 'package:lead_pilot_telecaller/src/models/lead.dart';
+import 'package:lead_pilot_telecaller/src/screens/follow_ups_screen.dart';
+import 'package:lead_pilot_telecaller/src/screens/home_screen.dart';
 import 'package:lead_pilot_telecaller/src/services/call_recording_service.dart';
 import 'package:lead_pilot_telecaller/src/services/notification_service.dart';
 import 'package:lead_pilot_telecaller/src/services/session_store.dart';
@@ -67,6 +69,61 @@ void main() {
         'content://2': 'b',
       });
     });
+  });
+
+  test('the greeting follows the clock', () {
+    String at(int hour) => greetingAt(DateTime(2026, 12, 26, hour));
+    expect(
+      [at(0), at(11), at(12), at(16), at(17), at(21)],
+      [
+        'Good morning',
+        'Good morning',
+        'Good afternoon',
+        'Good afternoon',
+        'Good evening',
+        'Good evening',
+      ],
+    );
+  });
+
+  test('follow-ups sit under the day they are due', () {
+    final now = DateTime(2026, 12, 26, 21);
+    FollowUpTask task(String id, DateTime at, FollowUpStatus status) =>
+        FollowUpTask(
+          id: id,
+          taskText: id,
+          leadName: 'A',
+          status: status,
+          scheduledAt: at,
+          dueToday: at.day == 26 && status == FollowUpStatus.pending,
+        );
+    final sections = followUpSections([
+      task('monday', DateTime(2026, 12, 28, 9), FollowUpStatus.pending),
+      task('done', DateTime(2026, 12, 26, 9), FollowUpStatus.done),
+      task('late', DateTime(2026, 12, 25, 9), FollowUpStatus.overdue),
+      task('tomorrow', DateTime(2026, 12, 27, 0, 5), FollowUpStatus.pending),
+      task('tonight', DateTime(2026, 12, 26, 22, 57), FollowUpStatus.pending),
+    ]);
+    expect(
+      {
+        for (final (label, group) in sections)
+          label: [for (final t in group) t.id],
+      },
+      {
+        'OVERDUE': ['late'],
+        'TODAY': ['tonight'],
+        'UPCOMING': ['tomorrow', 'monday'],
+        'DONE': ['done'],
+      },
+    );
+    expect(
+      [
+        dueLabelAt(DateTime(2026, 12, 26, 22, 57), now),
+        dueLabelAt(DateTime(2026, 12, 27, 0, 5), now),
+        dueLabelAt(DateTime(2026, 12, 28, 12), now),
+      ],
+      ['Today, 10:57 PM', 'Tomorrow, 12:05 AM', '28 Dec, 12:00 PM'],
+    );
   });
 
   test('personal calls are not among those sent to the server', () {

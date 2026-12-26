@@ -139,7 +139,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget _buildHeader(BuildContext context) {
     return LpTabHeader(
       title: 'Your Leads',
-      subtitle: 'Good morning',
+      subtitle: greetingAt(DateTime.now()),
       actions: [
         // Bell → notification centre, with an unread dot.
         TapScale(
@@ -1059,3 +1059,10 @@ class _LeadTile extends ConsumerWidget {
     return (topic != null && topic.isNotEmpty) ? '$timeStr · $topic' : timeStr;
   }
 }
+
+@visibleForTesting
+String greetingAt(DateTime now) => switch (now.hour) {
+  < 12 => 'Good morning',
+  < 17 => 'Good afternoon',
+  _ => 'Good evening',
+};

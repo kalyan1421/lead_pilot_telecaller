@@ -3,6 +3,7 @@ import 'package:flutter_app_utilities/flutter_app_utilities.dart'
     hide AppSpacing, AppRadius;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/attendance_record.dart';
@@ -247,7 +248,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       _SettingsRow(
                         icon: Icons.lock_outline,
                         label: 'Privacy Policy',
-                        onTap: () {},
+                        onTap: () => launchUrl(
+                          Uri.parse('https://lead-pilot.web.app/privacy'),
+                          mode: LaunchMode.externalApplication,
+                        ),
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       _SettingsRow(
