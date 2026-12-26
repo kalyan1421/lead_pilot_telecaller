@@ -12,6 +12,7 @@ import 'book_visit_sheet.dart';
 import 'call_outcome_sheet.dart';
 import 'leadpilot_widgets.dart';
 import 'share_sheet.dart';
+import 'sheet_frame.dart';
 
 /// Shown in place of a lead that is not on this phone. Never another lead.
 class LeadNotLoaded extends StatelessWidget {
@@ -127,6 +128,32 @@ class LeadActions extends ConsumerWidget {
           ),
         ],
       ),
+    ),
+  );
+}
+
+/// A message one of the founder's automations got ready. "Ready", never "sent":
+/// the telecaller checks it and presses send in WhatsApp.
+class SuggestedMessages extends StatelessWidget {
+  const SuggestedMessages({super.key, required this.lead});
+
+  final Lead lead;
+
+  @override
+  Widget build(BuildContext context) => SectionPanel(
+    title: 'Message ready',
+    icon: Icons.mark_chat_unread_outlined,
+    child: Column(
+      children: [
+        for (final m in lead.suggestedMessages)
+          SheetRow(
+            icon: Icons.chat_outlined,
+            color: AppColors.greenHaze,
+            title: m.name,
+            subtitle: m.why.isEmpty ? 'Check it and share' : m.why,
+            onTap: () => ShareSheet.show(context, lead, suggested: m),
+          ),
+      ],
     ),
   );
 }

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../services/auto_capture_settings.dart';
+import '../services/caller_id.dart';
 import '../services/call_actions.dart';
 import '../services/call_detection_bridge.dart';
 import '../services/app_permissions.dart';
@@ -98,6 +99,7 @@ class _MainShellState extends ConsumerState<MainShell>
   /// Leads may have been assigned, taken away or have enquired again.
   Future<void> _refreshWork() async {
     unawaited(ref.read(queueProvider.notifier).refresh());
+    unawaited(ref.read(callerIdProvider.notifier).sync());
     await ref.read(leadsProvider.notifier).refresh();
   }
 
@@ -148,6 +150,7 @@ class _MainShellState extends ConsumerState<MainShell>
       ref.invalidate(orgProfileProvider);
       unawaited(ref.read(callOutcomeProvider).flush());
       unawaited(ref.read(queueProvider.notifier).refresh());
+      unawaited(ref.read(callerIdProvider.notifier).sync());
     }
   }
 
@@ -182,11 +185,11 @@ class _MainShellState extends ConsumerState<MainShell>
 
   @override
   Widget build(BuildContext context) {
-    // The native detector's lifetime follows the consent toggle. No
+    // The native detector runs while auto-detect or caller ID is on. No
     // fireImmediately needed: the setting always starts false and flips to its
     // stored value once SharedPreferences loads, so an already-enabled setting
     // arrives here as a change on every app start.
-    ref.listen<bool>(autoCaptureEnabledProvider, (previous, next) {
+    ref.listen<bool>(callListenerNeededProvider, (previous, next) {
       if (next) {
         unawaited(startCallDetection());
       } else if (previous == true) {

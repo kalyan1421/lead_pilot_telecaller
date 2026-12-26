@@ -10,6 +10,7 @@ import '../core/api/api_config.dart';
 import '../core/api/api_endpoints.dart';
 import '../core/api/http_api_client.dart' show SessionRenewal;
 
+import 'call_actions.dart' show saveCallerDirectory, stopCallDetection;
 import 'local_database.dart';
 
 import 'push_notification_service.dart';
@@ -174,6 +175,10 @@ class SessionController extends Notifier<Session> {
     try {
       await AppDatabase.instance.clearAll();
     } catch (_) {}
+    // The names and numbers saved for caller ID, and the listener that uses
+    // them, would otherwise carry on for whoever signs in next.
+    await saveCallerDirectory(null);
+    await stopCallDetection();
     state = Session.empty;
   }
 

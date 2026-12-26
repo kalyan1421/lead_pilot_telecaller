@@ -644,6 +644,10 @@ class LeadRepository {
       enquiries: [
         for (final e in _maps(j['enquiries'])) LeadEnquiry.fromJson(e),
       ],
+      suggestedMessages: [
+        for (final m in _maps(j['suggested_messages']))
+          ?SuggestedMessage.fromJson(m),
+      ],
       latestCall: j['latest_call'] is Map<String, dynamic>
           ? LatestCall.fromJson(j['latest_call'] as Map<String, dynamic>)
           : null,

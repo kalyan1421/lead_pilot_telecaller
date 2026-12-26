@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_app_utilities/flutter_app_utilities.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,12 +17,21 @@ import 'sheet_frame.dart';
 /// Pick a message or a file, then finish in WhatsApp. The telecaller presses
 /// send there, so nothing here may say a message was sent.
 class ShareSheet extends ConsumerStatefulWidget {
-  const ShareSheet({super.key, required this.lead});
+  const ShareSheet({super.key, required this.lead, this.suggested});
 
   final Lead lead;
 
-  static Future<void> show(BuildContext context, Lead lead) =>
-      SheetFrame.show<void>(context, ShareSheet(lead: lead));
+  /// Opens straight on this message instead of the list.
+  final SuggestedMessage? suggested;
+
+  static Future<void> show(
+    BuildContext context,
+    Lead lead, {
+    SuggestedMessage? suggested,
+  }) => SheetFrame.show<void>(
+    context,
+    ShareSheet(lead: lead, suggested: suggested),
+  );
 
   @override
   ConsumerState<ShareSheet> createState() => _ShareSheetState();
@@ -34,6 +45,17 @@ class _ShareSheetState extends ConsumerState<ShareSheet> {
   /// Id of the row being worked on.
   String? _busy;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.suggested;
+    if (s != null) {
+      // Straight to the check-the-message step; if it can't be prepared, the
+      // full list with the reason is what they see.
+      _choose(MessageTemplate(id: s.templateId, name: s.name, body: ''));
+    }
+  }
 
   @override
   void dispose() {
@@ -70,7 +92,9 @@ class _ShareSheetState extends ConsumerState<ShareSheet> {
       setState(() => _error = "Couldn't open WhatsApp on this phone.");
       return;
     }
-    // Shows the share on the lead's activity when they come back.
+    // Shows the share on the lead's activity when they come back, and drops
+    // the message from the queue's "ready" list.
+    unawaited(ref.read(queueProvider.notifier).refresh());
     ref.read(leadsProvider.notifier).enrich(widget.lead.id);
     Navigator.of(context).pop();
   }

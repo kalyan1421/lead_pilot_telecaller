@@ -7,7 +7,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/attendance_record.dart';
 import '../models/lead.dart';
+import '../services/app_permissions.dart';
 import '../services/auto_capture_settings.dart';
+import '../services/caller_id.dart';
 import '../services/local_call_store.dart';
 import '../services/session_store.dart';
 import '../services/user_profile_store.dart';
@@ -191,11 +193,38 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       // watches the phone's whole call history for lead
                       // numbers, which is a bigger ask than capturing a call
                       // the telecaller started from this app.
-                      _AutoCaptureRow(
+                      _ConsentRow(
+                        icon: Icons.phone_callback_outlined,
+                        title: 'Auto-detect lead calls',
+                        about:
+                            'Calls to or from your leads’ numbers are captured and '
+                            'analysed even when you dial from your phone’s own dialer.',
                         enabled: ref.watch(autoCaptureEnabledProvider),
                         onChanged: (value) => ref
                             .read(autoCaptureEnabledProvider.notifier)
                             .setEnabled(value),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      _ConsentRow(
+                        icon: Icons.contact_phone_outlined,
+                        title: 'Caller ID for your leads',
+                        about:
+                            'When one of your leads rings, see their name and what '
+                            'to remember. Your leads’ names and numbers are kept on '
+                            'this phone for it. Other callers are ignored.',
+                        enabled: ref.watch(callerIdProvider),
+                        onChanged: (value) async {
+                          await ref
+                              .read(callerIdProvider.notifier)
+                              .setEnabled(value);
+                          if (!value) return;
+                          final missing = await const AppPermissions().missing();
+                          if (!context.mounted) return;
+                          if (missing.contains(AppPermission.phone) ||
+                              missing.contains(AppPermission.overlay)) {
+                            await PermissionsScreen.show(context);
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -742,12 +771,21 @@ class _SettingsRow extends StatelessWidget {
   }
 }
 
-/// Consent row for picking up calls placed or received outside the app. Spells
-/// out what gets watched — a telecaller should not have to discover from a
+/// Consent row for a feature that watches this phone's calls. Spells out what
+/// gets watched — a telecaller should not have to discover from a
 /// call appearing on its own that their call history is being read.
-class _AutoCaptureRow extends StatelessWidget {
-  const _AutoCaptureRow({required this.enabled, required this.onChanged});
+class _ConsentRow extends StatelessWidget {
+  const _ConsentRow({
+    required this.icon,
+    required this.title,
+    required this.about,
+    required this.enabled,
+    required this.onChanged,
+  });
 
+  final IconData icon;
+  final String title;
+  final String about;
   final bool enabled;
   final ValueChanged<bool> onChanged;
 
@@ -758,24 +796,19 @@ class _AutoCaptureRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.phone_callback_outlined,
-            size: 18,
-            color: AppColors.schooner,
-          ),
+          Icon(icon, size: 18, color: AppColors.schooner),
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Auto-detect lead calls',
+                  title,
                   style: AppText.body14.copyWith(color: AppColors.zeus),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Calls to or from your leads’ numbers are captured and '
-                  'analysed even when you dial from your phone’s own dialer.',
+                  about,
                   style: AppText.body13.copyWith(color: AppColors.schooner),
                 ),
               ],

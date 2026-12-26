@@ -12,6 +12,7 @@ import 'package:lead_pilot_telecaller/src/state/providers.dart';
 import 'package:lead_pilot_telecaller/src/state/workflow.dart';
 import 'package:lead_pilot_telecaller/src/widgets/call_outcome_sheet.dart';
 import 'package:lead_pilot_telecaller/src/widgets/leadpilot_widgets.dart';
+import 'package:lead_pilot_telecaller/src/widgets/share_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Map<String, dynamic> _item(String key, {String bucket = 'new'}) => {
@@ -278,6 +279,50 @@ void main() {
     expect(find.textContaining('Outside calling hours'), findsOneWidget);
     expect(find.textContaining('2 asked not to be called'), findsOneWidget);
     expect(find.textContaining('no phone number'), findsNothing);
+  });
+
+  testWidgets('a prepared message opens ready to check, never as sent', (t) async {
+    final api = _Api((method, p, _) {
+      if (p.contains('preview')) return {'message': 'Hi Nia'};
+      if (p.contains('queue')) return _queue(const []);
+      throw offline;
+    });
+    final lead = Lead.empty();
+    final c = container(api);
+    await t.pumpWidget(
+      app(
+        c,
+        Scaffold(
+          body: ShareSheet(
+            lead: lead,
+            suggested: const SuggestedMessage(templateId: 't1', name: 'Welcome'),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('Hi Nia'), findsOneWidget);
+    expect(find.text('Open WhatsApp'), findsOneWidget);
+    expect(find.textContaining('sent', findRichText: true), findsNothing);
+  });
+
+  testWidgets('the queue says when a message is ready', (t) async {
+    final c = container(_Api((_, p, _) {
+      if (p.contains('queue')) {
+        return _queue([
+          {
+            ..._item('a'),
+            'suggested_message': {'template_id': 't1', 'template_name': 'Welcome'},
+          },
+          _item('b'),
+        ]);
+      }
+      throw offline;
+    }));
+    await t.pumpWidget(app(c, const QueueScreen()));
+    await t.pumpAndSettle();
+    expect(find.text('WhatsApp message ready: Welcome'), findsOneWidget);
   });
 
   testWidgets('one tap saves the outcome and offers the next lead', (t) async {

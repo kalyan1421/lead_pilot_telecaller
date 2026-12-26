@@ -204,6 +204,28 @@ LpMiniPill _bucketPill(QueueBucket bucket) {
 void _open(BuildContext context, QueueItem item) =>
     context.push('/leads/${item.contactKey}/pre-call');
 
+/// Opens the lead, where the message can be checked and shared.
+class _MessageReady extends StatelessWidget {
+  const _MessageReady({required this.item});
+
+  final QueueItem item;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: () => context.push('/leads/${item.contactKey}'),
+    style: TextButton.styleFrom(
+      foregroundColor: AppColors.greenHaze,
+      padding: EdgeInsets.zero,
+    ),
+    icon: const Icon(Icons.mark_chat_unread_outlined, size: 16),
+    label: Text(
+      'WhatsApp message ready: ${item.suggestedMessage!.name}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+  );
+}
+
 class _NextCard extends StatelessWidget {
   const _NextCard({required this.item});
 
@@ -239,6 +261,7 @@ class _NextCard extends StatelessWidget {
               ),
             ),
           ],
+          if (item.suggestedMessage != null) _MessageReady(item: item),
           const AppGap.md(),
           PrimaryButton(
             label: 'Open brief and call',
@@ -285,6 +308,8 @@ class _QueueRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: AppText.body13,
                     ),
+                    if (item.suggestedMessage != null)
+                      _MessageReady(item: item),
                   ],
                 ),
               ),

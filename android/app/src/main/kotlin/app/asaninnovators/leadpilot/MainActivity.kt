@@ -113,6 +113,10 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "saveCallerDirectory" -> result.success(
+                        CallerDirectory.save(this, call.argument<String>("json")),
+                    )
+
                     "requestBackgroundPermissions" -> {
                         requestBackgroundSurvivalPermissionsExplicitly()
                         result.success(true)

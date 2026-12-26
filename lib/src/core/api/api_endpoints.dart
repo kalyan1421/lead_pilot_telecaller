@@ -110,6 +110,7 @@ class ApiEndpoints {
 
   // The calling workflow: queue, sharing, visits, do-not-call
   static const String queue = '/api/telecaller/queue';
+  static const String callerDirectory = '/api/telecaller/caller-directory';
   static const String whatsappTemplates = '/api/whatsapp-templates';
   static String templatePreview(String id) =>
       '/api/whatsapp-templates/$id/preview';

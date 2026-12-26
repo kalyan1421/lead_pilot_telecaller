@@ -33,6 +33,7 @@ class QueueItem {
     this.detail,
     this.headline,
     this.nextStep,
+    this.suggestedMessage,
   });
 
   /// What the app calls [Lead.id].
@@ -46,6 +47,7 @@ class QueueItem {
   final String? detail;
   final String? headline;
   final String? nextStep;
+  final SuggestedMessage? suggestedMessage;
 
   factory QueueItem.fromJson(Map<String, dynamic> j) => QueueItem(
     contactKey: j['contact_key'] as String? ?? '',
@@ -58,6 +60,7 @@ class QueueItem {
     detail: j['detail'] as String?,
     headline: j['headline'] as String?,
     nextStep: j['next_step'] as String?,
+    suggestedMessage: SuggestedMessage.fromJson(j['suggested_message']),
   );
 }
 

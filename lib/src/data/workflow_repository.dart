@@ -19,6 +19,10 @@ class WorkflowRepository {
   Future<Map<String, dynamic>> queue() async =>
       _map(await _client.get(ApiEndpoints.queue));
 
+  /// The caller's own leads, for recognising an incoming number.
+  Future<List<Map<String, dynamic>>> callerDirectory() async =>
+      _rows(await _client.get(ApiEndpoints.callerDirectory), 'entries').toList();
+
   Future<void> sendOutcome(Map<String, dynamic> entry) => _client.post(
     ApiEndpoints.callLogSync,
     body: {

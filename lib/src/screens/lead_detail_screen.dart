@@ -159,6 +159,10 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> {
             ),
             const AppGap.md(),
             if (lead.dnd) const DoNotCallNotice() else LeadActions(lead: lead),
+            if (!lead.dnd && lead.suggestedMessages.isNotEmpty) ...[
+              const AppGap.md(),
+              SuggestedMessages(lead: lead),
+            ],
             const AppGap.md(),
             _PipelineStrip(leadId: lead.id),
             const AppGap.md(),
